@@ -1,0 +1,167 @@
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    background: #111;
+    color: #ddd;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    overflow: hidden;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+}
+
+#toolbar {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 8px 12px;
+    background: #1a1a1a;
+    border-bottom: 1px solid #333;
+    flex-wrap: wrap;
+    z-index: 10;
+}
+
+.toolbar-section {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.toolbar-section.materials {
+    flex-wrap: wrap;
+}
+
+.section-label {
+    font-size: 12px;
+    color: #888;
+    margin-right: 2px;
+}
+
+.material-btn {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 8px;
+    border: 2px solid #333;
+    border-radius: 4px;
+    background: #222;
+    color: #ccc;
+    cursor: pointer;
+    font-size: 12px;
+    transition: border-color 0.15s;
+}
+
+.material-btn:hover {
+    border-color: #666;
+}
+
+.material-btn.selected {
+    border-color: #fff;
+    background: #2a2a2a;
+}
+
+.swatch {
+    display: inline-block;
+    width: 20px;
+    height: 20px;
+    border-radius: 3px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.mat-label {
+    white-space: nowrap;
+}
+
+.brush-btn {
+    width: 30px;
+    height: 30px;
+    border: 2px solid #333;
+    border-radius: 4px;
+    background: #222;
+    color: #ccc;
+    cursor: pointer;
+    font-size: 13px;
+    transition: border-color 0.15s;
+}
+
+.brush-btn:hover {
+    border-color: #666;
+}
+
+.brush-btn.selected {
+    border-color: #fff;
+    background: #2a2a2a;
+}
+
+.action-btn {
+    padding: 6px 16px;
+    border: 2px solid #444;
+    border-radius: 4px;
+    background: #222;
+    color: #ccc;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: bold;
+    transition: all 0.15s;
+}
+
+.action-btn:hover {
+    border-color: #888;
+    background: #333;
+}
+
+.launch-btn {
+    border-color: #e65100;
+    color: #ff8a00;
+    background: #2a1800;
+}
+
+.launch-btn:hover {
+    background: #3a2000;
+    border-color: #ff8a00;
+}
+
+.launch-btn.reset {
+    border-color: #555;
+    color: #aaa;
+    background: #222;
+}
+
+.launch-btn.reset:hover {
+    border-color: #888;
+}
+
+.prebuilt-dropdown {
+    background: #222;
+    border: 2px solid #555;
+    border-radius: 4px;
+    z-index: 100;
+    min-width: 140px;
+}
+
+.prebuilt-item {
+    display: block;
+    width: 100%;
+    padding: 8px 14px;
+    border: none;
+    background: none;
+    color: #ccc;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.prebuilt-item:hover {
+    background: #333;
+    color: #fff;
+}
+
+#gameCanvas {
+    display: block;
+    flex: 1;
+    cursor: crosshair;
+}
