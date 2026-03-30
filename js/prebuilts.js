@@ -3,6 +3,7 @@ import { MAT, BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT } from './constants.js';
 export const PREBUILTS = [
     { name: 'Bottle Rocket', fn: loadBottleRocket },
     { name: 'Star Burst', fn: loadStarBurst },
+    { name: 'Delayed Fuse', fn: loadDelayedFuse },
     { name: 'Bomb', fn: loadBomb },
     { name: 'Test Rocket', fn: loadTestRocket },
 ];
@@ -213,4 +214,66 @@ export function loadBomb(grid) {
     // Fuse inside the sealed box (autoIgnite will find it)
     grid.setMaterial(cx, baseY - 1, MAT.FUSE);
     grid.setMaterial(cx, baseY - 2, MAT.FUSE);
+}
+
+export function loadDelayedFuse(grid) {
+    grid.clear();
+
+    const cx = Math.floor(BUILD_GRID_WIDTH / 2);
+    const baseY = Math.floor(BUILD_GRID_HEIGHT * 0.85);
+
+    const tubeW = 14;
+    const tubeH = 35;
+    const halfW = Math.floor(tubeW / 2);
+    const wallT = 3;
+
+    // 3-cell-thick side walls
+    for (let y = baseY - tubeH; y <= baseY; y++) {
+        for (let t = 0; t < wallT; t++) {
+            grid.setMaterial(cx - halfW + t, y, MAT.CARDBOARD);
+            grid.setMaterial(cx + halfW - 1 - t, y, MAT.CARDBOARD);
+        }
+    }
+
+    // Closed top
+    for (let x = cx - halfW; x < cx + halfW; x++) {
+        for (let t = 0; t < wallT; t++) {
+            grid.setMaterial(x, baseY - tubeH - t, MAT.CARDBOARD);
+        }
+    }
+
+    // === BOTTOM: Small thrust charge (4 rows) ===
+    for (let y = baseY - 4; y <= baseY; y++) {
+        for (let x = cx - halfW + wallT; x < cx + halfW - wallT; x++) {
+            grid.setMaterial(x, y, MAT.BLACK_POWDER);
+        }
+    }
+
+    // External fuse + thrust fuse (through most of the powder)
+    for (let y = baseY - 1; y <= baseY + 3; y++) {
+        grid.setMaterial(cx, y, MAT.FUSE);
+    }
+    // Thrust fuse ends at baseY-3. Powder at baseY-4 (cx) is the 1-cell gap.
+
+    // === DELAYED FUSE: from baseY-5 up to baseY-15 ===
+    // Bottom end at baseY-5 is adjacent to powder gap at baseY-4
+    for (let y = baseY - 5; y >= baseY - 15; y--) {
+        grid.setMaterial(cx, y, MAT.FUSE);
+    }
+
+    // === BURST CHARGE: fuse runs directly INTO it ===
+    // Burst powder from baseY-17 to baseY-14, fuse enters at baseY-15
+    for (let y = baseY - 17; y <= baseY - 14; y++) {
+        for (let x = cx - halfW + wallT; x < cx + halfW - wallT; x++) {
+            grid.setMaterial(x, y, MAT.BLACK_POWDER);
+        }
+    }
+
+    // Sparkles above burst charge
+    const sparkles = [MAT.SPARKLE_RED, MAT.SPARKLE_GOLD, MAT.SPARKLE_BLUE, MAT.SPARKLE_GREEN];
+    for (let y = baseY - tubeH + wallT; y < baseY - 17; y++) {
+        for (let x = cx - halfW + wallT; x < cx + halfW - wallT; x++) {
+            grid.setMaterial(x, y, sparkles[Math.floor(Math.random() * sparkles.length)]);
+        }
+    }
 }

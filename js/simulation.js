@@ -207,8 +207,15 @@ export class Simulation {
                         const ni = grid.index(nx, ny);
                         const nMatId = grid.materialId[ni];
                         if (nMatId === MAT.EMPTY || nMatId === MAT.GAS || nMatId === MAT.LAUNCHER) continue;
-                        // Fuse only heats from fire — prevents powder from short-circuiting fuse delay
-                        if (nMatId === MAT.FUSE && matId !== MAT.FIRE) continue;
+                        // Fuse only heats from fire — prevents powder from short-circuiting fuse delay.
+                        // Exception: fuse "ends" (no fuse in 3 cells below) can ignite from any hot neighbor.
+                        // This lets burning powder ignite a fuse end without bypassing mid-chain timing.
+                        if (nMatId === MAT.FUSE && matId !== MAT.FIRE) {
+                            const bly = ny + 1;
+                            if (grid.inBounds(nx - 1, bly) && grid.materialId[grid.index(nx - 1, bly)] === MAT.FUSE) continue;
+                            if (grid.inBounds(nx, bly) && grid.materialId[grid.index(nx, bly)] === MAT.FUSE) continue;
+                            if (grid.inBounds(nx + 1, bly) && grid.materialId[grid.index(nx + 1, bly)] === MAT.FUSE) continue;
+                        }
                         // Cardboard only heats from fire — shell walls survive gas/powder heat
                         if (nMatId === MAT.CARDBOARD && matId !== MAT.FIRE) continue;
 
@@ -289,6 +296,18 @@ export class Simulation {
             const ni = grid.index(nx, ny);
             if (grid.materialId[ni] === MAT.BLACK_POWDER && grid.temperature[ni] < 2.0) {
                 grid.temperature[ni] = 2.0;
+            }
+            // Burning powder directly ignites adjacent fuse ends.
+            // A fuse "end" has no fuse in the 3 cells below it.
+            if (grid.materialId[ni] === MAT.FUSE && grid.temperature[ni] < 1.0) {
+                const bly = ny + 1;
+                const hasFuseBelow =
+                    (grid.inBounds(nx - 1, bly) && grid.materialId[grid.index(nx - 1, bly)] === MAT.FUSE) ||
+                    (grid.inBounds(nx, bly) && grid.materialId[grid.index(nx, bly)] === MAT.FUSE) ||
+                    (grid.inBounds(nx + 1, bly) && grid.materialId[grid.index(nx + 1, bly)] === MAT.FUSE);
+                if (!hasFuseBelow) {
+                    grid.temperature[ni] = 1.0;
+                }
             }
         }
 

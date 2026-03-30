@@ -6,7 +6,7 @@ import { PressureSystem } from './pressure.js';
 import { ParticleSystem } from './particles.js';
 import { Simulation } from './simulation.js';
 import { computeCircleCells, computeSquareCells, floodFill } from './tools.js';
-import { loadBottleRocket, loadBomb } from './prebuilts.js';
+import { loadBottleRocket, loadBomb, loadDelayedFuse } from './prebuilts.js';
 
 let passed = 0;
 let failed = 0;
@@ -709,6 +709,121 @@ console.log('--- Bomb Rupture-on-Pad Test ---');
     assert(sim.hasRuptured, 'Bomb ruptured');
     assert(rupturedTick < 60, `Bomb ruptured quickly (tick ${rupturedTick})`);
     assert(shellRiseAtRupture < 50, `Bomb ruptured near pad (rose only ${shellRiseAtRupture} cells)`);
+}
+
+// === Fuse End Ignition Unit Test ===
+console.log('--- Fuse End Ignition Test ---');
+
+{
+    // A burning powder cell adjacent to a fuse end should ignite the fuse.
+    // Fuse end = no fuse in the 3 cells below it.
+    // Powder must be enclosed (otherwise gravity pulls it away before heating).
+    const g = new Grid(10, 20);
+
+    // Small cardboard box to hold the powder in place
+    for (let x = 3; x <= 7; x++) {
+        g.setMaterial(x, 5, MAT.CARDBOARD);  // top
+        g.setMaterial(x, 13, MAT.CARDBOARD); // bottom
+    }
+    for (let y = 5; y <= 13; y++) {
+        g.setMaterial(3, y, MAT.CARDBOARD);   // left
+        g.setMaterial(7, y, MAT.CARDBOARD);   // right
+    }
+    // Floor so the box doesn't fall
+    for (let x = 0; x < 10; x++) {
+        g.setMaterial(x, 14, MAT.LAUNCHER);
+    }
+
+    // Fuse running upward from y=10 to y=6
+    for (let y = 10; y >= 6; y--) {
+        g.setMaterial(5, y, MAT.FUSE);
+    }
+    // Powder below the fuse end
+    g.setMaterial(5, 11, MAT.BLACK_POWDER);
+    g.setMaterial(5, 12, MAT.BLACK_POWDER);
+    // Ignite the powder
+    g.temperature[g.index(5, 12)] = 3.0;
+
+    const particles = new ParticleSystem();
+    const sim = new Simulation(g, particles);
+
+    let fuseIgnited = false;
+    for (let i = 0; i < 80; i++) {
+        sim.tick();
+        const fuseTemp = g.temperature[g.index(5, 10)];
+        const fuseMat = g.getMaterial(5, 10);
+        if (fuseTemp >= 0.8 || fuseMat === MAT.FIRE) {
+            fuseIgnited = true;
+            break;
+        }
+    }
+    assert(fuseIgnited, 'fuse end ignited by adjacent burning powder');
+}
+
+// === Delayed Fuse Detonation Test ===
+console.log('--- Delayed Fuse Detonation Test ---');
+
+{
+    // Test the delayed fuse mechanic in a static shell (on the ground, no flight).
+    // A 1-cell powder gap between two fuse sections must bridge via burnPowder
+    // direct ignition, causing the burst charge to ignite sparkles and detonate.
+    const g = new Grid(30, 60);
+
+    // Floor
+    for (let x = 0; x < 30; x++) g.setMaterial(x, 55, MAT.LAUNCHER);
+
+    const cx = 15, wallT = 2;
+    // Sealed cardboard tube (closed top + bottom, no nozzle)
+    for (let y = 10; y <= 50; y++) {
+        for (let t = 0; t < wallT; t++) {
+            g.setMaterial(cx - 5 + t, y, MAT.CARDBOARD);
+            g.setMaterial(cx + 4 - t, y, MAT.CARDBOARD);
+        }
+    }
+    for (let x = cx - 5; x <= cx + 4; x++) {
+        g.setMaterial(x, 10, MAT.CARDBOARD);
+        g.setMaterial(x, 11, MAT.CARDBOARD);
+        g.setMaterial(x, 50, MAT.CARDBOARD);
+    }
+
+    // Bottom powder
+    for (let y = 45; y < 50; y++) {
+        for (let x = cx - 3; x <= cx + 2; x++) g.setMaterial(x, y, MAT.BLACK_POWDER);
+    }
+
+    // Bottom fuse (ignited)
+    for (let y = 49; y >= 46; y--) g.setMaterial(cx, y, MAT.FUSE);
+    g.temperature[g.index(cx, 49)] = 3.0;
+
+    // 1-cell powder gap at y=45 (already placed as powder above)
+
+    // Delayed fuse from y=44 upward
+    for (let y = 44; y >= 30; y--) g.setMaterial(cx, y, MAT.FUSE);
+
+    // Burst charge
+    for (let y = 28; y >= 25; y--) {
+        for (let x = cx - 2; x <= cx + 2; x++) g.setMaterial(x, y, MAT.BLACK_POWDER);
+    }
+
+    // Sparkles above burst charge
+    const sp = [MAT.SPARKLE_RED, MAT.SPARKLE_GOLD, MAT.SPARKLE_BLUE, MAT.SPARKLE_GREEN];
+    for (let y = 12; y < 24; y++) {
+        for (let x = cx - 3; x <= cx + 2; x++) {
+            g.setMaterial(x, y, sp[Math.floor(Math.random() * sp.length)]);
+        }
+    }
+
+    const particles = new ParticleSystem();
+    const sim = new Simulation(g, particles);
+
+    let particlesEmitted = false;
+    for (let i = 0; i < 400; i++) {
+        sim.tick();
+        if (particles.count > 0) { particlesEmitted = true; break; }
+    }
+
+    assert(particlesEmitted, 'Delayed fuse bridged powder gap and detonated burst charge');
+    assert(sim.hasRuptured, 'Delayed fuse shell ruptured');
 }
 
 // === Drawing Tools Tests ===
