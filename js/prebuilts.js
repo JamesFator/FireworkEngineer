@@ -1,0 +1,174 @@
+import { MAT, BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT } from './constants.js';
+
+export const PREBUILTS = [
+    { name: 'Simple Rocket', fn: loadSimpleRocket },
+    { name: 'Star Burst', fn: loadStarBurst },
+    { name: 'Test Rocket', fn: loadTestRocket },
+];
+
+export function loadSimpleRocket(grid) {
+    grid.clear();
+
+    const cx = Math.floor(BUILD_GRID_WIDTH / 2);
+    const baseY = Math.floor(BUILD_GRID_HEIGHT * 0.85);
+
+    const tubeW = 12;
+    const tubeH = 40;
+    const halfW = Math.floor(tubeW / 2);
+
+    for (let y = baseY - tubeH; y <= baseY; y++) {
+        for (let t = 0; t < 2; t++) {
+            grid.setMaterial(cx - halfW + t, y, MAT.CARDBOARD);
+            grid.setMaterial(cx + halfW - 1 - t, y, MAT.CARDBOARD);
+        }
+    }
+
+    for (let x = cx - halfW; x < cx + halfW; x++) {
+        grid.setMaterial(x, baseY - tubeH, MAT.CARDBOARD);
+        grid.setMaterial(x, baseY - tubeH - 1, MAT.CARDBOARD);
+    }
+
+    for (let y = baseY - 8; y <= baseY; y++) {
+        for (let x = cx - halfW + 2; x < cx + halfW - 2; x++) {
+            grid.setMaterial(x, y, MAT.BLACK_POWDER);
+        }
+    }
+
+    for (let y = baseY; y <= baseY + 10; y++) {
+        grid.setMaterial(cx, y, MAT.FUSE);
+    }
+
+    const sparkles = [MAT.SPARKLE_RED, MAT.SPARKLE_GOLD, MAT.SPARKLE_BLUE, MAT.SPARKLE_GREEN];
+    for (let y = baseY - tubeH + 2; y < baseY - 12; y++) {
+        for (let x = cx - halfW + 2; x < cx + halfW - 2; x++) {
+            const color = sparkles[Math.floor(Math.random() * sparkles.length)];
+            grid.setMaterial(x, y, color);
+        }
+    }
+
+    for (let y = baseY - 14; y < baseY - 10; y++) {
+        for (let x = cx - 2; x <= cx + 2; x++) {
+            grid.setMaterial(x, y, MAT.BLACK_POWDER);
+        }
+    }
+}
+
+export function loadStarBurst(grid) {
+    grid.clear();
+
+    const cx = Math.floor(BUILD_GRID_WIDTH / 2);
+    const baseY = 225;
+    const wallT = 2;
+
+    const tubeHalfW = 5;
+    const tubeH = 25;
+    const tubeTopY = baseY - tubeH + 1;
+
+    const bulbR = 14;
+    const overlap = 6;
+    const bulbCenterY = tubeTopY - bulbR + overlap;
+
+    const shellTopY = bulbCenterY - bulbR - wallT;
+    for (let y = shellTopY; y <= baseY; y++) {
+        const dy = y - bulbCenterY;
+        const cir2 = bulbR * bulbR - dy * dy;
+        const cor2 = (bulbR + wallT) * (bulbR + wallT) - dy * dy;
+        const circInner = cir2 > 0 ? Math.sqrt(cir2) : 0;
+        const circOuter = cor2 > 0 ? Math.sqrt(cor2) : 0;
+
+        const inTube = y >= tubeTopY;
+        const inner = Math.max(circInner, inTube ? tubeHalfW : 0);
+        const outer = Math.max(circOuter, inTube ? tubeHalfW + wallT : 0);
+        if (outer < 1) continue;
+
+        for (let x = cx - Math.ceil(outer); x <= cx + Math.ceil(outer); x++) {
+            const ddx = Math.abs(x - cx);
+            if (ddx >= inner - 0.5 && ddx <= outer + 0.5) {
+                if (y === baseY && Math.abs(x - cx) < 2) continue;
+                grid.setMaterial(x, y, MAT.CARDBOARD);
+            }
+        }
+    }
+
+    const powderTopY = baseY - 18;
+    for (let y = baseY - 1; y >= powderTopY; y--) {
+        for (let x = cx - tubeHalfW; x <= cx + tubeHalfW - 1; x++) {
+            if (x === cx) continue;
+            if (grid.isEmpty(x, y)) grid.setMaterial(x, y, MAT.BLACK_POWDER);
+        }
+    }
+
+    const barrierDy = tubeTopY - bulbCenterY;
+    const barrierCir2 = bulbR * bulbR - barrierDy * barrierDy;
+    const barrierInner = barrierCir2 > 0 ? Math.ceil(Math.sqrt(barrierCir2)) : tubeHalfW;
+    for (let x = cx - barrierInner; x <= cx + barrierInner; x++) {
+        grid.setMaterial(x, tubeTopY, MAT.CARDBOARD);
+    }
+
+    for (let y = baseY; y >= tubeTopY + 1; y--) {
+        grid.setMaterial(cx, y, MAT.FUSE);
+    }
+
+    for (let y = tubeTopY - 1; y >= bulbCenterY; y--) {
+        grid.setMaterial(cx, y, MAT.FUSE);
+    }
+
+    const burstR = 4;
+    for (let dy = -burstR; dy <= burstR; dy++) {
+        for (let dx = -burstR; dx <= burstR; dx++) {
+            if (dx * dx + dy * dy <= burstR * burstR) {
+                grid.setMaterial(cx + dx, bulbCenterY + dy, MAT.BLACK_POWDER);
+            }
+        }
+    }
+
+    const sparkles = [MAT.SPARKLE_RED, MAT.SPARKLE_GOLD, MAT.SPARKLE_BLUE, MAT.SPARKLE_GREEN];
+    for (let y = bulbCenterY - bulbR + 1; y < tubeTopY; y++) {
+        for (let x = cx - bulbR + 1; x <= cx + bulbR - 1; x++) {
+            const dx = x - cx;
+            const ddy = y - bulbCenterY;
+            if (dx * dx + ddy * ddy < (bulbR - 1) * (bulbR - 1) && grid.isEmpty(x, y)) {
+                grid.setMaterial(x, y, sparkles[Math.floor(Math.random() * sparkles.length)]);
+            }
+        }
+    }
+
+    for (let y = baseY + 1; y <= baseY + 10; y++) {
+        grid.setMaterial(cx, y, MAT.FUSE);
+    }
+}
+
+export function loadTestRocket(grid) {
+    grid.clear();
+
+    const cx = Math.floor(BUILD_GRID_WIDTH / 2);
+    const baseY = Math.floor(BUILD_GRID_HEIGHT * 0.85);
+
+    const shellW = 6;
+    const shellH = 10;
+    const shellX = cx - Math.floor(shellW / 2);
+    const shellTopY = baseY - shellH + 1;
+    const shellBottomY = baseY;
+
+    for (let x = shellX; x < shellX + shellW; x++) {
+        grid.setMaterial(x, shellTopY, MAT.CARDBOARD);
+    }
+    for (let y = shellTopY; y <= shellBottomY; y++) {
+        grid.setMaterial(shellX, y, MAT.CARDBOARD);
+        grid.setMaterial(shellX + shellW - 1, y, MAT.CARDBOARD);
+    }
+    const nozzleMinX = shellX + 2;
+    const nozzleMaxX = shellX + 3;
+    for (let x = shellX; x < shellX + shellW; x++) {
+        if (x >= nozzleMinX && x <= nozzleMaxX) continue;
+        grid.setMaterial(x, shellBottomY, MAT.CARDBOARD);
+    }
+
+    for (let y = shellTopY + 1; y <= shellBottomY - 2; y++) {
+        for (let x = shellX + 1; x < shellX + shellW - 1; x++) {
+            grid.setMaterial(x, y, MAT.BLACK_POWDER);
+        }
+    }
+
+    grid.setMaterial(shellX + 2, shellBottomY - 1, MAT.FUSE);
+}

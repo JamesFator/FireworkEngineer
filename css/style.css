@@ -97,6 +97,12 @@ body {
     background: #2a2a2a;
 }
 
+.brush-btn.disabled {
+    opacity: 0.3;
+    pointer-events: none;
+    cursor: default;
+}
+
 .action-btn {
     padding: 6px 16px;
     border: 2px solid #444;
@@ -112,6 +118,32 @@ body {
 .action-btn:hover {
     border-color: #888;
     background: #333;
+}
+
+.action-btn.disabled {
+    opacity: 0.4;
+    pointer-events: none;
+    cursor: default;
+}
+
+.tool-btn {
+    padding: 4px 10px;
+    border: 2px solid #333;
+    border-radius: 4px;
+    background: #222;
+    color: #ccc;
+    cursor: pointer;
+    font-size: 12px;
+    transition: border-color 0.15s;
+}
+
+.tool-btn:hover {
+    border-color: #666;
+}
+
+.tool-btn.selected {
+    border-color: #fff;
+    background: #2a2a2a;
 }
 
 .launch-btn {

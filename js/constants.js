@@ -26,15 +26,18 @@ export const GRAVITY = 0.15;
 export const RIGID_BODY_GRAVITY = 0.05;
 export const HEAT_TRANSFER_RATE = 0.3;
 export const FUSE_BURN_SPEED = 0.06;
-export const FUSE_PROPAGATION_DELAY = 12;
+export const FUSE_PROPAGATION_DELAY = 6;
 export const POWDER_BURN_SPEED = 0.15;
 export const GAS_PER_POWDER = 8;
-export const PRESSURE_FORCE_MULT = 800.0;
+export const PRESSURE_FORCE_MULT = 400.0;
 export const CARDBOARD_STRENGTH = 2000;
 export const SPARKLE_EJECT_SPEED = 4.0;
 export const SPARKLE_LIFETIME = 120;
 export const PARTICLE_GRAVITY = 0.05;
 export const PARTICLE_DRAG = 0.98;
+
+// Pre-simulation grid (shorter for speed — shell velocity is extrapolated)
+export const PRESIM_GRID_HEIGHT = 6000;
 
 // Game phases
 export const PHASE_DESIGN = 'design';

@@ -1,4 +1,4 @@
-import { BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT, LAUNCH_GRID_WIDTH, LAUNCH_GRID_HEIGHT, PHASE_DESIGN, PHASE_LAUNCH, MAT } from './constants.js';
+import { BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT, LAUNCH_GRID_WIDTH, LAUNCH_GRID_HEIGHT, PRESIM_GRID_HEIGHT, PHASE_DESIGN, PHASE_LAUNCH, MAT, RIGID_BODY_GRAVITY, SPARKLE_EJECT_SPEED, PARTICLE_GRAVITY } from './constants.js';
 import { Grid } from './grid.js';
 import { Renderer } from './renderer.js';
 import { Camera } from './camera.js';
@@ -36,6 +36,9 @@ class Game {
     resizeCanvas() {
         this.canvas.width = window.innerWidth;
         this.canvas.height = window.innerHeight - document.getElementById('toolbar').offsetHeight;
+        if (this.camera && this.phase === PHASE_DESIGN) {
+            this.camera.setDesignView(this.canvas.width, this.canvas.height);
+        }
     }
 
     get activeGrid() {
@@ -56,9 +59,10 @@ class Game {
         }
     }
 
-    startLaunch() {
-        // Create the tall launch world
-        this.launchGrid = new Grid(LAUNCH_GRID_WIDTH, LAUNCH_GRID_HEIGHT);
+    // Set up a launch grid of the given height with tube, ground, shell, and ignition.
+    // Returns { grid, groundY, shellDstX, shellDstY, shellW, shellH } or null if no content.
+    buildLaunchWorld(gridHeight) {
+        const grid = new Grid(LAUNCH_GRID_WIDTH, gridHeight);
 
         // Find the bounding box of the design
         let minX = BUILD_GRID_WIDTH, maxX = 0, minY = BUILD_GRID_HEIGHT, maxY = 0;
@@ -75,55 +79,43 @@ class Game {
             }
         }
 
-        if (!hasContent) return; // Nothing to launch
+        if (!hasContent) return null;
 
         const shellW = maxX - minX + 1;
         const shellH = maxY - minY + 1;
 
-        // Build launch tube dimensions
         const tubeWallThickness = 3;
-        const tubePadding = 2; // gap between shell and tube walls
+        const tubePadding = 2;
         const tubeInnerW = shellW + tubePadding * 2;
-        const tubeH = shellH + 10; // tube is taller than the shell
+        const tubeH = shellH + 10;
         const tubeOuterW = tubeInnerW + tubeWallThickness * 2;
 
-        // Position tube at the bottom of the world, centered
         const tubeX = Math.floor((LAUNCH_GRID_WIDTH - tubeOuterW) / 2);
-        const tubeBottomY = LAUNCH_GRID_HEIGHT - 5; // 5 cells above absolute bottom for ground
+        const tubeBottomY = gridHeight - 5;
 
-        // Draw the launch tube (U-shape: left wall, bottom, right wall — no lid)
-        const grid = this.launchGrid;
+        // Draw tube (U-shape)
         for (let y = tubeBottomY - tubeH; y <= tubeBottomY; y++) {
             for (let x = tubeX; x < tubeX + tubeOuterW; x++) {
-                // Left wall
                 const isLeftWall = x >= tubeX && x < tubeX + tubeWallThickness;
-                // Right wall
                 const isRightWall = x >= tubeX + tubeOuterW - tubeWallThickness && x < tubeX + tubeOuterW;
-                // Bottom floor
                 const isBottom = y > tubeBottomY - tubeWallThickness;
-
                 if (isLeftWall || isRightWall || isBottom) {
                     grid.setMaterial(x, y, MAT.LAUNCHER);
                 }
             }
         }
 
-        // Draw a ground line across the full width at the tube bottom level
+        // Ground line
         for (let x = 0; x < LAUNCH_GRID_WIDTH; x++) {
             for (let dy = 0; dy < tubeWallThickness; dy++) {
                 grid.setMaterial(x, tubeBottomY - dy, MAT.LAUNCHER);
             }
         }
 
-        // Place the shell so its cardboard bottom sits just above the ground.
-        // External fuse below the cardboard extends INTO the ground (copyFrom overwrites
-        // LAUNCHER cells), creating a pressure-release mechanism: the fuse burns through
-        // the ground, unblocking the nozzle after gas has accumulated.
         const shellDstX = tubeX + tubeWallThickness + tubePadding;
         const groundTopY = tubeBottomY - tubeWallThickness + 1;
 
-        // Find the bottom-most row with cardboard in the design bounding box
-        let cardboardBottomOffset = shellH - 1; // default to bottom of bounding box
+        let cardboardBottomOffset = shellH - 1;
         for (let dy = shellH - 1; dy >= 0; dy--) {
             let found = false;
             for (let dx = 0; dx < shellW; dx++) {
@@ -136,27 +128,10 @@ class Game {
             if (found) break;
         }
 
-        // Position so cardboard bottom is 1 cell above ground
         const shellDstY = groundTopY - 1 - cardboardBottomOffset;
-        this.launchGrid.copyFrom(this.buildGrid, minX, minY, shellW, shellH, shellDstX, shellDstY, true);
+        grid.copyFrom(this.buildGrid, minX, minY, shellW, shellH, shellDstX, shellDstY, true);
 
-        // Store ground level for rendering
-        this.groundY = tubeBottomY - tubeWallThickness + 1;
-
-        // Auto-ignite: find the lowest fuse cell and place fire on it
-        this.autoIgnite(shellDstX, shellDstY, shellW, shellH);
-
-        // Switch phase
-        this.phase = PHASE_LAUNCH;
-        this.camera.setLaunchView(this.groundY);
-        this.particles.clear();
-        this.simulation = new Simulation(this.launchGrid, this.particles);
-        this.ui.updatePhaseUI(this.phase);
-    }
-
-    autoIgnite(shellDstX, shellDstY, shellW, shellH) {
-        const grid = this.launchGrid;
-        // Find the lowest fuse cell in the placed shell region
+        // Auto-ignite the lowest fuse cell
         let lowestFuseX = -1, lowestFuseY = -1;
         for (let y = shellDstY + shellH - 1; y >= shellDstY; y--) {
             for (let x = shellDstX; x < shellDstX + shellW; x++) {
@@ -167,24 +142,115 @@ class Game {
                     }
                 }
             }
-            if (lowestFuseY !== -1) break; // Found the lowest row with fuse
+            if (lowestFuseY !== -1) break;
         }
-
-        // If we found a fuse, ignite it
         if (lowestFuseX >= 0) {
-            const i = grid.index(lowestFuseX, lowestFuseY);
-            grid.temperature[i] = 10.0;
+            grid.temperature[grid.index(lowestFuseX, lowestFuseY)] = 10.0;
         }
 
-        // Also ignite any Fire cells the player placed
+        // Also ignite any Fire cells
         for (let y = shellDstY; y < shellDstY + shellH; y++) {
             for (let x = shellDstX; x < shellDstX + shellW; x++) {
                 if (grid.getMaterial(x, y) === MAT.FIRE) {
-                    const i = grid.index(x, y);
-                    grid.temperature[i] = 10.0;
+                    grid.temperature[grid.index(x, y)] = 10.0;
                 }
             }
         }
+
+        return { grid, groundY: groundTopY, shellDstX, shellDstY, shellW, shellH };
+    }
+
+    // Run a fast headless pre-simulation on a shorter grid to find the peak height.
+    // If the burst happens within the grid, we get exact data. Otherwise, extrapolate
+    // from the maximum velocity the shell achieves.
+    preSimulate() {
+        const result = this.buildLaunchWorld(PRESIM_GRID_HEIGHT);
+        if (!result) return null;
+
+        const { grid, groundY } = result;
+        const particles = new ParticleSystem();
+        const sim = new Simulation(grid, particles);
+
+        let highestY = groundY;
+        let highestGroupY = groundY;
+        let peakVel = 0;
+        let burstTick = -1;
+
+        for (let i = 0; i < 1500; i++) {
+            sim.tick();
+
+            for (const group of sim.rigidBodies.groups) {
+                const upSpeed = -(group.velY || 0);
+                if (upSpeed > peakVel) peakVel = upSpeed;
+                for (const cell of group.cells) {
+                    if (cell.y < highestGroupY) highestGroupY = cell.y;
+                    if (cell.y < highestY) highestY = cell.y;
+                }
+            }
+
+            for (let j = 0; j < particles.count; j++) {
+                if (particles.y[j] < highestY) highestY = Math.floor(particles.y[j]);
+            }
+
+            if (burstTick === -1 && (sim.hasRuptured || particles.count > 0)) {
+                burstTick = i;
+            }
+
+            // After burst, run 120 more ticks for particles to reach peak, then stop
+            if (burstTick !== -1 && i - burstTick > 120) break;
+
+            // If shell exited the grid top, stop (we have peak velocity to extrapolate)
+            if (highestGroupY < 10 && burstTick === -1) break;
+        }
+
+        let heightAboveGround;
+        const particleSpread = SPARKLE_EJECT_SPEED * SPARKLE_EJECT_SPEED / (2 * PARTICLE_GRAVITY);
+
+        if (burstTick !== -1) {
+            heightAboveGround = groundY - highestY;
+        } else if (peakVel > 0.5) {
+            // Extrapolate from max velocity: total flight = v²/(2g), starting from ground.
+            // This assumes all velocity is achieved near ground (thrust phase is short
+            // relative to total flight). Add particle spread for the burst.
+            const totalFlight = peakVel * peakVel / (2 * RIGID_BODY_GRAVITY);
+            heightAboveGround = totalFlight + particleSpread;
+        } else {
+            return null;
+        }
+
+        return { totalHeight: heightAboveGround };
+    }
+
+    startLaunch() {
+        // Pre-simulate to determine camera framing and optimal grid height
+        const presim = this.preSimulate();
+
+        // Use pre-sim result to size the real grid (avoids wasteful 25000-tall grid)
+        const launchHeight = presim
+            ? Math.min(LAUNCH_GRID_HEIGHT, Math.ceil(presim.totalHeight * 1.3) + 200)
+            : LAUNCH_GRID_HEIGHT;
+
+        const result = this.buildLaunchWorld(launchHeight);
+        if (!result) return;
+
+        this.launchGrid = result.grid;
+        this.groundY = result.groundY;
+
+        // Switch phase
+        this.phase = PHASE_LAUNCH;
+        this.particles.clear();
+        this.simulation = new Simulation(this.launchGrid, this.particles);
+
+        // Set camera: fixed view if pre-sim succeeded, otherwise tracking view
+        if (presim && presim.totalHeight > 100) {
+            const realGroundY = this.groundY;
+            const peakY = realGroundY - presim.totalHeight;
+            this.camera.setFixedLaunchView(realGroundY, peakY, this.canvas.width, this.canvas.height);
+        } else {
+            this.camera.setLaunchView(this.groundY);
+        }
+
+        this.ui.updatePhaseUI(this.phase);
     }
 
     resetToDesign() {
@@ -192,7 +258,7 @@ class Game {
         this.launchGrid = null;
         this.simulation = null;
         this.particles.clear();
-        this.camera.setDesignView();
+        this.camera.setDesignView(this.canvas.width, this.canvas.height);
         this.ui.updatePhaseUI(this.phase);
     }
 
@@ -205,16 +271,18 @@ class Game {
             if (this.phase === PHASE_LAUNCH && this.simulation) {
                 this.simulation.tick();
 
-                // Camera tracks the highest rigid body group
-                const groups = this.simulation.rigidBodies.groups;
-                let highestY = this.groundY;
-                for (const group of groups) {
-                    for (const cell of group.cells) {
-                        if (cell.y < highestY) highestY = cell.y;
+                // Camera tracks the highest rigid body group (unless fixed)
+                if (!this.camera.fixed) {
+                    const groups = this.simulation.rigidBodies.groups;
+                    let highestY = this.groundY;
+                    for (const group of groups) {
+                        for (const cell of group.cells) {
+                            if (cell.y < highestY) highestY = cell.y;
+                        }
                     }
-                }
-                if (highestY < this.groundY) {
-                    this.camera.trackY(highestY);
+                    if (highestY < this.groundY) {
+                        this.camera.trackY(highestY);
+                    }
                 }
             }
 
@@ -232,11 +300,12 @@ class Game {
                 this.renderer.renderParticles(this.particles, viewport);
             }
 
-            // Grid lines in design mode
+            // Grid lines and design overlay
             if (this.phase === PHASE_DESIGN) {
                 const cellW = this.canvas.width / viewport.width;
                 const cellH = this.canvas.height / viewport.height;
                 this.renderer.renderGridLines(viewport, cellW, cellH);
+                this.renderer.renderDesignOverlay(this.ui.getCursorInfo(), viewport);
             }
         } catch (e) {
             console.error('Loop error:', e);

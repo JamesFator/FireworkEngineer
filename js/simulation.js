@@ -86,6 +86,8 @@ export class Simulation {
             group.enclosedCells = enclosed;
             for (const cell of enclosed) {
                 this.enclosedSet.add(cell.y * w + cell.x);
+                // Tag enclosed cells with group ID so sparkles know their shell center
+                this.grid.groupId[this.grid.index(cell.x, cell.y)] = group.id;
             }
         }
 

@@ -1,5 +1,5 @@
 import { MATERIALS } from './materials.js';
-import { MAT } from './constants.js';
+import { MAT, BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT } from './constants.js';
 
 export class Renderer {
     constructor(canvas) {
@@ -213,27 +213,78 @@ export class Renderer {
 
     // Draw a grid overlay to help with placement (only in design mode at close zoom)
     renderGridLines(viewport, cellW, cellH) {
-        if (cellW < 8) return; // Don't draw grid lines when zoomed out too far
+        if (cellW < 8) return;
 
         const ctx = this.ctx;
+        const { x: vx, y: vy, width: vw, height: vh } = viewport;
+
+        // Clip grid lines to the build grid area
+        const startX = Math.max(0, -vx);
+        const endX = Math.min(vw, BUILD_GRID_WIDTH - vx);
+        const startY = Math.max(0, -vy);
+        const endY = Math.min(vh, BUILD_GRID_HEIGHT - vy);
+
+        // Subtle border around the build area
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(startX * cellW, startY * cellH,
+            (endX - startX) * cellW, (endY - startY) * cellH);
+
+        // Grid lines
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
         ctx.lineWidth = 0.5;
 
-        const canvasW = this.canvas.width;
-        const canvasH = this.canvas.height;
-
-        for (let x = 0; x <= viewport.width; x++) {
+        for (let x = Math.ceil(startX); x <= Math.floor(endX); x++) {
             const px = x * cellW;
             ctx.beginPath();
-            ctx.moveTo(px, 0);
-            ctx.lineTo(px, canvasH);
+            ctx.moveTo(px, startY * cellH);
+            ctx.lineTo(px, endY * cellH);
             ctx.stroke();
         }
-        for (let y = 0; y <= viewport.height; y++) {
+        for (let y = Math.ceil(startY); y <= Math.floor(endY); y++) {
             const py = y * cellH;
             ctx.beginPath();
-            ctx.moveTo(0, py);
-            ctx.lineTo(canvasW, py);
+            ctx.moveTo(startX * cellW, py);
+            ctx.lineTo(endX * cellW, py);
+            ctx.stroke();
+        }
+    }
+
+    // Render cursor outline and shape preview in design mode
+    renderDesignOverlay(cursorInfo, viewport) {
+        if (!cursorInfo || !cursorInfo.visible) return;
+
+        const { gridX, gridY, brushSize, activeTool, shapePreview, materialColor } = cursorInfo;
+        const { x: vx, y: vy, width: vw, height: vh } = viewport;
+        const canvasW = this.canvas.width;
+        const canvasH = this.canvas.height;
+        const cellW = canvasW / vw;
+        const cellH = canvasH / vh;
+        const ctx = this.ctx;
+
+        // Shape preview cells (semi-transparent)
+        if (shapePreview && shapePreview.length > 0) {
+            ctx.globalAlpha = 0.5;
+            ctx.fillStyle = materialColor;
+            for (const cell of shapePreview) {
+                const px = (cell.x - vx) * cellW;
+                const py = (cell.y - vy) * cellH;
+                ctx.fillRect(px, py, Math.ceil(cellW), Math.ceil(cellH));
+            }
+            ctx.globalAlpha = 1.0;
+        }
+
+        // Cursor circle outline (brush / circle / square tools)
+        if (activeTool !== 'fill' && gridX >= 0 && gridY >= 0) {
+            const radius = Math.floor(brushSize / 2);
+            const screenX = (gridX + 0.5 - vx) * cellW;
+            const screenY = (gridY + 0.5 - vy) * cellH;
+            const screenR = (radius + 0.5) * Math.min(cellW, cellH);
+
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(screenX, screenY, screenR, 0, Math.PI * 2);
             ctx.stroke();
         }
     }

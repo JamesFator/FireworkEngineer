@@ -32,6 +32,19 @@ Paint materials onto the 250x250 grid to build a firework shell:
 
 Use the brush size buttons (1, 3, 5, 9) to paint faster. Right-click or Shift+click to erase.
 
+### Drawing Tools
+
+| Tool | How to Use |
+|------|-----------|
+| **Brush** | Freehand painting. Click and drag to draw. |
+| **Circle** | Click and drag from one corner to the opposite corner. A circle is inscribed in the bounding box. |
+| **Square** | Click and drag from one corner to the opposite corner. Draws a rectangle border. |
+| **Fill** | Click inside an enclosed area to flood-fill it with the selected material. Won't fill areas that aren't fully enclosed. |
+
+The brush size controls wall thickness for Circle and Square tools. It's disabled for the Fill tool. Press **Esc** to cancel an in-progress shape.
+
+**Undo/Redo** — Click the toolbar buttons or use **Ctrl+Z** / **Ctrl+Shift+Z** (up to 10 steps).
+
 ### Pre-built Designs
 
 Click **Pre-builts** for ready-made fireworks:
@@ -44,11 +57,12 @@ Click **Pre-builts** for ready-made fireworks:
 
 Click **Launch!** to simulate. The game:
 
-1. Places your shell in a launch tube near the bottom of a tall world
-2. Auto-ignites the lowest fuse cell
-3. Runs the physics simulation — fuse burns, powder ignites, gas builds pressure, the shell lifts off
-4. Camera tracks the firework upward
-5. If pressure exceeds shell strength or sparkles chain-react, the shell bursts and sparkles fly outward
+1. Runs a fast headless pre-simulation (~4s) to predict the trajectory height
+2. Places your shell in a launch tube sized to fit the full flight
+3. Sets a fixed camera showing ground to peak altitude
+4. Auto-ignites the lowest fuse cell and runs the physics simulation
+5. Fuse burns, powder ignites, gas builds pressure, the shell lifts off
+6. If pressure exceeds shell strength or sparkles chain-react, the shell bursts and sparkles fly outward radially
 
 Click **Reset** to return to the design grid.
 
@@ -74,13 +88,15 @@ FireworkEngineer/
     ├── particles.js    # Free-flying sparkle particle system
     ├── renderer.js     # Canvas rendering — ImageData for grid, additive blend for particles
     ├── camera.js       # Viewport management and firework tracking
-    ├── ui.js           # Toolbar, brush, mouse handlers, pre-built designs
-    └── tests.js        # Automated test suite
+    ├── ui.js           # Toolbar, drawing tools, undo/redo, cursor overlays
+    ├── tools.js        # Shape computation (circle/square) and flood fill
+    ├── prebuilts.js    # Pre-made firework designs
+    └── tests.js        # Automated test suite (110 tests)
 ```
 
 ### Key Systems
 
-**Two-Grid System** — Design happens on a 250x250 grid. On launch, the shell is copied into a 250x25000 tall world with a launch tube and ground.
+**Two-Grid System** — Design happens on a 250x250 grid. On launch, a pre-simulation determines trajectory height, then the shell is copied into a right-sized launch world with a launch tube and ground.
 
 **Rigid Bodies** — Connected cardboard cells are detected via flood-fill each tick and move as a unit (translation only). Interior contents (powder, sparkles, gas) move with the shell.
 

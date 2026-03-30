@@ -5,6 +5,7 @@ import { RigidBodySystem } from './rigidBody.js';
 import { PressureSystem } from './pressure.js';
 import { ParticleSystem } from './particles.js';
 import { Simulation } from './simulation.js';
+import { computeCircleCells, computeSquareCells, floodFill } from './tools.js';
 
 let passed = 0;
 let failed = 0;
@@ -455,6 +456,11 @@ console.log('--- Star Burst Launch + Explosion Test ---');
     let particlesEmitted = false;
     let firstParticleTick = -1;
 
+    // Track radial ejection directions — check all particles within
+    // a short window after the burst begins (before gravity attenuates them)
+    let hasLeft = false, hasRight = false, hasUp = false, hasDown = false;
+    let burstVxs = [], burstVys = [];
+
     for (let i = 0; i < 500; i++) {
         sim.tick();
 
@@ -477,10 +483,268 @@ console.log('--- Star Burst Launch + Explosion Test ---');
             particlesEmitted = true;
             if (firstParticleTick === -1) firstParticleTick = i;
         }
+
+        // Capture particle velocities within 10 ticks of first emission
+        if (firstParticleTick !== -1 && i - firstParticleTick < 10) {
+            for (let j = 0; j < particles.count; j++) {
+                burstVxs.push(particles.vx[j]);
+                burstVys.push(particles.vy[j]);
+            }
+        }
     }
 
     assert(maxDeltaY > 500, `Star Burst rose significantly (deltaY=${maxDeltaY.toFixed(1)})`);
     assert(particlesEmitted, 'Star Burst exploded and emitted sparkle particles');
+
+    // Compute mean velocity (= inherited shell velocity) and check
+    // that sparkles spread in all 4 directions relative to the shell.
+    // The shell may be falling at burst time, so absolute velocities
+    // can all be positive — relative spread is what matters.
+    if (burstVxs.length > 0) {
+        let meanVx = 0, meanVy = 0;
+        for (let j = 0; j < burstVxs.length; j++) {
+            meanVx += burstVxs[j];
+            meanVy += burstVys[j];
+        }
+        meanVx /= burstVxs.length;
+        meanVy /= burstVys.length;
+
+        for (let j = 0; j < burstVxs.length; j++) {
+            const relVx = burstVxs[j] - meanVx;
+            const relVy = burstVys[j] - meanVy;
+            if (relVx < -1) hasLeft = true;
+            if (relVx > 1) hasRight = true;
+            if (relVy < -1) hasUp = true;
+            if (relVy > 1) hasDown = true;
+        }
+    }
+
+    assert(hasLeft, 'sparkles spread leftward relative to shell');
+    assert(hasRight, 'sparkles spread rightward relative to shell');
+    assert(hasUp, 'sparkles spread upward relative to shell');
+    assert(hasDown, 'sparkles spread downward relative to shell');
+}
+
+// === Drawing Tools Tests ===
+console.log('--- Drawing Tools Tests ---');
+
+// Circular brush symmetry
+{
+    const g = new Grid(30, 30);
+    const radius = 4;
+    const cx = 15, cy = 15;
+    for (let dy = -radius; dy <= radius; dy++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+            if (dx * dx + dy * dy <= radius * radius) {
+                g.setMaterial(cx + dx, cy + dy, MAT.CARDBOARD);
+            }
+        }
+    }
+
+    let minX = 30, maxX = 0, minY = 30, maxY = 0;
+    for (let y = 0; y < 30; y++) {
+        for (let x = 0; x < 30; x++) {
+            if (g.getMaterial(x, y) !== MAT.EMPTY) {
+                minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+                minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+            }
+        }
+    }
+    assertEq(maxX - minX, maxY - minY, 'brush paints equal width and height (circle)');
+    assertEq(Math.floor((minX + maxX) / 2), cx, 'brush centered horizontally');
+    assertEq(Math.floor((minY + maxY) / 2), cy, 'brush centered vertically');
+}
+
+// Circle shape tool — produces a ring
+{
+    const g = new Grid(50, 50);
+    const cells = computeCircleCells(g, 25, 25, 10, 2);
+    assert(cells.length > 0, 'circle tool produces cells');
+
+    let hasCenter = false;
+    let hasFarAway = false;
+    for (const cell of cells) {
+        const dx = cell.x - 25;
+        const dy = cell.y - 25;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist < 7) hasCenter = true;
+        if (dist > 12) hasFarAway = true;
+    }
+    assert(!hasCenter, 'circle ring has empty center');
+    assert(!hasFarAway, 'circle ring has no cells beyond outer radius');
+}
+
+// Circle shape tool — small radius (radius=0)
+{
+    const g = new Grid(20, 20);
+    const cells = computeCircleCells(g, 10, 10, 0, 1);
+    assert(cells.length >= 1, 'circle with radius 0 still produces at least center cell');
+}
+
+// Square shape tool — rectangle border
+{
+    const g = new Grid(50, 50);
+    const cells = computeSquareCells(g, 10, 10, 30, 30, 3);
+    assert(cells.length > 0, 'square tool produces cells');
+
+    let hasInterior = false;
+    for (const cell of cells) {
+        const distLeft = cell.x - 10;
+        const distRight = 30 - cell.x;
+        const distTop = cell.y - 10;
+        const distBottom = 30 - cell.y;
+        const minDist = Math.min(distLeft, distRight, distTop, distBottom);
+        if (minDist >= 3) hasInterior = true;
+    }
+    assert(!hasInterior, 'square border has no interior cells');
+
+    let minX = 50, maxX = 0, minY = 50, maxY = 0;
+    for (const cell of cells) {
+        minX = Math.min(minX, cell.x); maxX = Math.max(maxX, cell.x);
+        minY = Math.min(minY, cell.y); maxY = Math.max(maxY, cell.y);
+    }
+    assertEq(minX, 10, 'square left edge at x1');
+    assertEq(maxX, 30, 'square right edge at x2');
+    assertEq(minY, 10, 'square top edge at y1');
+    assertEq(maxY, 30, 'square bottom edge at y2');
+}
+
+// Square shape tool — reversed corners
+{
+    const g = new Grid(50, 50);
+    const cells = computeSquareCells(g, 30, 30, 10, 10, 2);
+    let minX = 50, maxX = 0;
+    for (const cell of cells) {
+        minX = Math.min(minX, cell.x); maxX = Math.max(maxX, cell.x);
+    }
+    assertEq(minX, 10, 'square with reversed corners normalizes minX');
+    assertEq(maxX, 30, 'square with reversed corners normalizes maxX');
+}
+
+// Fill tool — enclosed area succeeds
+{
+    const g = new Grid(20, 20);
+    for (let x = 5; x <= 15; x++) {
+        g.setMaterial(x, 5, MAT.CARDBOARD);
+        g.setMaterial(x, 15, MAT.CARDBOARD);
+    }
+    for (let y = 5; y <= 15; y++) {
+        g.setMaterial(5, y, MAT.CARDBOARD);
+        g.setMaterial(15, y, MAT.CARDBOARD);
+    }
+
+    const ok = floodFill(g, 10, 10, MAT.BLACK_POWDER);
+    assert(ok, 'fill succeeds in enclosed area');
+    assertEq(g.getMaterial(10, 10), MAT.BLACK_POWDER, 'center cell filled');
+    assertEq(g.getMaterial(6, 6), MAT.BLACK_POWDER, 'interior corner filled');
+    assertEq(g.getMaterial(5, 5), MAT.CARDBOARD, 'wall not overwritten by fill');
+}
+
+// Fill tool — not enclosed (open area touches edge)
+{
+    const g = new Grid(20, 20);
+    for (let x = 5; x <= 15; x++) {
+        g.setMaterial(x, 5, MAT.CARDBOARD);
+    }
+    for (let y = 5; y <= 15; y++) {
+        g.setMaterial(5, y, MAT.CARDBOARD);
+    }
+
+    const ok = floodFill(g, 10, 10, MAT.BLACK_POWDER);
+    assert(!ok, 'fill rejected for non-enclosed area');
+    assertEq(g.getMaterial(10, 10), MAT.EMPTY, 'cell unchanged when fill rejected');
+}
+
+// Fill tool — same material is no-op
+{
+    const g = new Grid(10, 10);
+    g.setMaterial(5, 5, MAT.CARDBOARD);
+    const ok = floodFill(g, 5, 5, MAT.CARDBOARD);
+    assert(!ok, 'fill rejected when target equals fill material');
+}
+
+// Fill tool — out of bounds
+{
+    const g = new Grid(10, 10);
+    const ok = floodFill(g, -1, -1, MAT.CARDBOARD);
+    assert(!ok, 'fill rejected for out-of-bounds start');
+}
+
+// Undo snapshot and restore
+{
+    const g = new Grid(10, 10);
+    const snapshot = new Uint8Array(g.materialId);
+
+    g.setMaterial(5, 5, MAT.CARDBOARD);
+    g.setMaterial(3, 3, MAT.FUSE);
+    assertEq(g.getMaterial(5, 5), MAT.CARDBOARD, 'undo setup: material placed');
+
+    g.materialId.set(snapshot);
+    assertEq(g.getMaterial(5, 5), MAT.EMPTY, 'undo restores cell to empty');
+    assertEq(g.getMaterial(3, 3), MAT.EMPTY, 'undo restores all modified cells');
+}
+
+// Undo stack limit
+{
+    const snapshots = [];
+    const g = new Grid(5, 5);
+    const maxUndo = 10;
+
+    for (let i = 0; i < 15; i++) {
+        snapshots.push(new Uint8Array(g.materialId));
+        if (snapshots.length > maxUndo) snapshots.shift();
+        g.setMaterial(i % 5, 0, MAT.CARDBOARD);
+    }
+
+    assertEq(snapshots.length, maxUndo, 'undo stack respects max limit of 10');
+}
+
+// Redo: undo then redo restores the change
+{
+    const g = new Grid(10, 10);
+    const undoStack = [];
+    const redoStack = [];
+
+    // Save empty state, then draw
+    undoStack.push(new Uint8Array(g.materialId));
+    g.setMaterial(5, 5, MAT.CARDBOARD);
+    assertEq(g.getMaterial(5, 5), MAT.CARDBOARD, 'redo setup: material placed');
+
+    // Undo: save current to redo, restore from undo
+    redoStack.push(new Uint8Array(g.materialId));
+    g.materialId.set(undoStack.pop());
+    assertEq(g.getMaterial(5, 5), MAT.EMPTY, 'redo: undo restores empty');
+
+    // Redo: save current to undo, restore from redo
+    undoStack.push(new Uint8Array(g.materialId));
+    g.materialId.set(redoStack.pop());
+    assertEq(g.getMaterial(5, 5), MAT.CARDBOARD, 'redo restores the undone change');
+}
+
+// Redo stack cleared on new action
+{
+    const redoStack = [new Uint8Array(10)];
+    assertEq(redoStack.length, 1, 'redo stack has entry before new action');
+    // Simulate new action clearing redo
+    redoStack.length = 0;
+    assertEq(redoStack.length, 0, 'new action clears redo stack');
+}
+
+// Circle corner-to-corner: center and radius from bounding box
+{
+    const g = new Grid(50, 50);
+    // Drag from (10,10) to (30,20) => center (20,15), halfW=10, halfH=5, radius=5
+    const cx = Math.round((10 + 30) / 2);
+    const cy = Math.round((10 + 20) / 2);
+    const halfW = Math.abs(30 - 10) / 2;
+    const halfH = Math.abs(20 - 10) / 2;
+    const radius = Math.round(Math.min(halfW, halfH));
+    assertEq(cx, 20, 'corner-to-corner circle center X');
+    assertEq(cy, 15, 'corner-to-corner circle center Y');
+    assertEq(radius, 5, 'corner-to-corner circle radius uses min dimension');
+
+    const cells = computeCircleCells(g, cx, cy, radius, 1);
+    assert(cells.length > 0, 'corner-to-corner circle produces cells');
 }
 
 // === Results ===

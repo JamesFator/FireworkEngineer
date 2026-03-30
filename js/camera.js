@@ -10,11 +10,30 @@ export class Camera {
         this.groundY = 0;
     }
 
-    setDesignView() {
-        this.x = 0;
-        this.y = 0;
-        this.width = BUILD_GRID_WIDTH;
-        this.height = BUILD_GRID_HEIGHT;
+    setDesignView(canvasW, canvasH) {
+        if (canvasW > 0 && canvasH > 0) {
+            const canvasAspect = canvasW / canvasH;
+            const gridAspect = BUILD_GRID_WIDTH / BUILD_GRID_HEIGHT;
+
+            if (canvasAspect > gridAspect) {
+                // Canvas wider than grid — expand viewport width for square cells
+                this.height = BUILD_GRID_HEIGHT;
+                this.width = Math.ceil(BUILD_GRID_HEIGHT * canvasAspect);
+                this.x = -Math.floor((this.width - BUILD_GRID_WIDTH) / 2);
+                this.y = 0;
+            } else {
+                // Canvas taller than grid — expand viewport height for square cells
+                this.width = BUILD_GRID_WIDTH;
+                this.height = Math.ceil(BUILD_GRID_WIDTH / canvasAspect);
+                this.x = 0;
+                this.y = -Math.floor((this.height - BUILD_GRID_HEIGHT) / 2);
+            }
+        } else {
+            this.x = 0;
+            this.y = 0;
+            this.width = BUILD_GRID_WIDTH;
+            this.height = BUILD_GRID_HEIGHT;
+        }
     }
 
     setLaunchView(groundY) {
@@ -23,8 +42,30 @@ export class Camera {
         this.height = viewSize;
         this.x = Math.floor((LAUNCH_GRID_WIDTH - viewSize) / 2);
         this.groundY = groundY;
-        // Position so ground is near the bottom of the viewport
         this.y = groundY - Math.floor(viewSize * 0.95);
+        this.targetY = this.y;
+        this.fixed = false;
+    }
+
+    // Fixed camera showing the full trajectory from ground to peak
+    setFixedLaunchView(groundY, peakY, canvasW, canvasH) {
+        this.groundY = groundY;
+        this.fixed = true;
+
+        // Viewport spans from above the peak to below the ground, with padding
+        const padding = 50;
+        const topY = peakY - padding;
+        const bottomY = groundY + padding;
+        const viewH = bottomY - topY;
+
+        // Scale width to maintain square cells based on canvas aspect ratio
+        const canvasAspect = canvasW / canvasH;
+        const viewW = Math.ceil(viewH * canvasAspect);
+
+        this.height = viewH;
+        this.width = viewW;
+        this.y = topY;
+        this.x = Math.floor((LAUNCH_GRID_WIDTH - viewW) / 2);
         this.targetY = this.y;
     }
 
