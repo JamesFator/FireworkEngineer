@@ -571,6 +571,7 @@ export class UI {
     // ----------------------------------------------------------------
 
     updatePhaseUI(phase) {
+        this.launchBtn.classList.remove('simulating');
         if (phase === PHASE_LAUNCH) {
             this.launchBtn.textContent = 'Reset';
             this.launchBtn.classList.add('reset');

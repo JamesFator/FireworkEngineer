@@ -3,6 +3,7 @@ import { MAT, BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT } from './constants.js';
 export const PREBUILTS = [
     { name: 'Simple Rocket', fn: loadSimpleRocket },
     { name: 'Star Burst', fn: loadStarBurst },
+    { name: 'Bomb', fn: loadBomb },
     { name: 'Test Rocket', fn: loadTestRocket },
 ];
 
@@ -171,4 +172,34 @@ export function loadTestRocket(grid) {
     }
 
     grid.setMaterial(shellX + 2, shellBottomY - 1, MAT.FUSE);
+}
+
+export function loadBomb(grid) {
+    grid.clear();
+
+    const cx = Math.floor(BUILD_GRID_WIDTH / 2);
+    const baseY = Math.floor(BUILD_GRID_HEIGHT * 0.85);
+    const size = 20;
+    const half = Math.floor(size / 2);
+
+    // Fully sealed 1-cell-thick cardboard box (no nozzle = no thrust = bomb)
+    for (let x = cx - half; x <= cx + half; x++) {
+        grid.setMaterial(x, baseY - size, MAT.CARDBOARD); // top
+        grid.setMaterial(x, baseY, MAT.CARDBOARD);        // bottom
+    }
+    for (let y = baseY - size; y <= baseY; y++) {
+        grid.setMaterial(cx - half, y, MAT.CARDBOARD);     // left
+        grid.setMaterial(cx + half, y, MAT.CARDBOARD);     // right
+    }
+
+    // Fill with black powder
+    for (let y = baseY - size + 1; y < baseY; y++) {
+        for (let x = cx - half + 1; x < cx + half; x++) {
+            grid.setMaterial(x, y, MAT.BLACK_POWDER);
+        }
+    }
+
+    // Fuse inside the sealed box (autoIgnite will find it)
+    grid.setMaterial(cx, baseY - 1, MAT.FUSE);
+    grid.setMaterial(cx, baseY - 2, MAT.FUSE);
 }

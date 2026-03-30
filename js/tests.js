@@ -523,6 +523,17 @@ console.log('--- Star Burst Launch + Explosion Test ---');
     assert(hasRight, 'sparkles spread rightward relative to shell');
     assert(hasUp, 'sparkles spread upward relative to shell');
     assert(hasDown, 'sparkles spread downward relative to shell');
+
+    // Verify shell cardboard is mostly destroyed after explosion
+    let remainingCardboard = 0;
+    for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+            if (g.getMaterial(x, y) === MAT.CARDBOARD) remainingCardboard++;
+        }
+    }
+    assert(remainingCardboard < cardboardCount * 0.1,
+        `shell cardboard destroyed (${remainingCardboard} remaining of ${cardboardCount})`);
+    assert(sim.hasRuptured, 'hasRuptured flag set after detonation');
 }
 
 // === Drawing Tools Tests ===

@@ -1,4 +1,4 @@
-import { MAT, HEAT_TRANSFER_RATE, FUSE_BURN_SPEED, FUSE_PROPAGATION_DELAY, POWDER_BURN_SPEED, RIGID_BODY_GRAVITY, SPARKLE_EJECT_SPEED } from './constants.js';
+import { MAT, HEAT_TRANSFER_RATE, FUSE_BURN_SPEED, FUSE_PROPAGATION_DELAY, POWDER_BURN_SPEED, RIGID_BODY_GRAVITY, SPARKLE_EJECT_SPEED, RUPTURE_EJECT_SPEED } from './constants.js';
 import { MATERIALS } from './materials.js';
 import { RigidBodySystem } from './rigidBody.js';
 import { PressureSystem } from './pressure.js';
@@ -95,23 +95,17 @@ export class Simulation {
         const wasRuptured = this.hasRuptured;
         this.updateFire();
 
-        // If sparkle explosions just triggered rupture, clear all gas immediately
-        if (this.hasRuptured && !wasRuptured) {
-            this.clearAllGas();
-        }
-
         // 4. Pressure and thrust (disabled after rupture to prevent secondary launch)
         if (!this.hasRuptured) {
             this.pressure.update();
+        }
 
-            // Check if any group ruptured this tick via pressure
-            for (const group of this.rigidBodies.groups) {
-                if (group.shouldRupture) {
-                    this.hasRuptured = true;
-                    this.clearAllGas();
-                    break;
-                }
-            }
+        // 5. Process detonations (from sparkle ignition OR pressure rupture)
+        this.detonateGroups();
+
+        // Clear gas on the tick rupture first occurs
+        if (this.hasRuptured && !wasRuptured) {
+            this.clearAllGas();
         }
 
         // 5. Apply gravity to rigid body groups
@@ -379,13 +373,97 @@ export class Simulation {
             if (MATERIALS[nMat] && MATERIALS[nMat].sparkleColor) {
                 grid.temperature[ni] = Math.max(grid.temperature[ni], 3.0);
             }
-            // Break adjacent cardboard
+            // Heat adjacent cardboard (detonation will destroy the whole shell)
             if (nMat === MAT.CARDBOARD) {
-                grid.materialId[ni] = MAT.EMPTY;
-                grid.temperature[ni] = 0;
-                grid.lifetime[ni] = 0;
-                this.hasRuptured = true; // Signal that shell is breaking
+                grid.temperature[ni] = Math.max(grid.temperature[ni], 5.0);
             }
+        }
+
+        // Mark enclosing group for detonation
+        if (gi !== -1) {
+            for (const group of this.rigidBodies.groups) {
+                if (group.id === gi && !group.detonated) {
+                    group.pendingDetonation = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    detonateGroups() {
+        const grid = this.grid;
+
+        for (const group of this.rigidBodies.groups) {
+            if (!group.pendingDetonation || group.detonated) continue;
+            group.detonated = true;
+
+            const enclosed = group.enclosedCells || [];
+
+            // Compute center for radial ejection (use all group cells for better center)
+            let cx = 0, cy = 0, totalCells = 0;
+            for (const cell of group.cells) { cx += cell.x; cy += cell.y; totalCells++; }
+            for (const cell of enclosed) { cx += cell.x; cy += cell.y; totalCells++; }
+            if (totalCells > 0) { cx /= totalCells; cy /= totalCells; }
+
+            const groupVelX = group.velX || 0;
+            const groupVelY = group.velY || 0;
+
+            // Destroy ALL cardboard — eject as burning debris at same speed as sparkles
+            for (const cell of group.cells) {
+                const i = grid.index(cell.x, cell.y);
+                if (grid.materialId[i] === MAT.CARDBOARD) {
+                    grid.materialId[i] = MAT.EMPTY;
+                    grid.temperature[i] = 0;
+                    grid.groupId[i] = -1;
+
+                    const dx = cell.x - cx;
+                    const dy = cell.y - cy;
+                    const angle = Math.atan2(dy, dx) + (Math.random() - 0.5) * 0.8;
+                    const speed = RUPTURE_EJECT_SPEED * (0.5 + Math.random() * 0.5);
+
+                    this.particles.add(
+                        cell.x, cell.y,
+                        Math.cos(angle) * speed + groupVelX,
+                        Math.sin(angle) * speed + groupVelY,
+                        255, 140, 20, // orange ember color
+                        15 + Math.floor(Math.random() * 20), // burns up fast
+                        0.5 + Math.random() * 1.0
+                    );
+                }
+            }
+
+            // Eject all enclosed sparkles at the same rupture speed
+            for (const cell of enclosed) {
+                const i = grid.index(cell.x, cell.y);
+                const matId = grid.materialId[i];
+                const mat = MATERIALS[matId];
+
+                if (mat && mat.sparkleColor) {
+                    const dx = cell.x - cx;
+                    const dy = cell.y - cy;
+                    const angle = Math.atan2(dy, dx) + (Math.random() - 0.5) * 1.0;
+                    const speed = RUPTURE_EJECT_SPEED * (0.5 + Math.random() * 0.5);
+
+                    this.particles.add(
+                        cell.x, cell.y,
+                        Math.cos(angle) * speed + groupVelX,
+                        Math.sin(angle) * speed + groupVelY,
+                        mat.sparkleColor[0], mat.sparkleColor[1], mat.sparkleColor[2],
+                        mat.sparkleLife || 120,
+                        1 + Math.random() * 2
+                    );
+
+                    grid.materialId[i] = MAT.EMPTY;
+                    grid.temperature[i] = 0;
+                    grid.lifetime[i] = 0;
+                } else if (matId === MAT.GAS) {
+                    grid.materialId[i] = MAT.EMPTY;
+                    grid.temperature[i] = 0;
+                    grid.lifetime[i] = 0;
+                }
+            }
+
+            this.hasRuptured = true;
         }
     }
 

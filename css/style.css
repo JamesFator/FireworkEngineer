@@ -149,22 +149,79 @@ body {
 .launch-btn {
     border-color: #e65100;
     color: #ff8a00;
-    background: #2a1800;
+    background:
+        repeating-linear-gradient(
+            -45deg,
+            rgba(230, 81, 0, 0.15),
+            rgba(230, 81, 0, 0.15) 4px,
+            transparent 4px,
+            transparent 8px
+        ),
+        #2a1800;
+    position: relative;
 }
 
 .launch-btn:hover {
-    background: #3a2000;
+    border-color: #ff8a00;
+    background:
+        repeating-linear-gradient(
+            -45deg,
+            rgba(255, 138, 0, 0.25),
+            rgba(255, 138, 0, 0.25) 4px,
+            transparent 4px,
+            transparent 8px
+        ),
+        #3a2000;
+}
+
+.launch-btn.simulating {
+    pointer-events: none;
+    color: #ff8a00;
     border-color: #ff8a00;
 }
 
+.launch-btn.simulating::after {
+    content: '';
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    margin-left: 6px;
+    border: 2px solid #ff8a0044;
+    border-top-color: #ff8a00;
+    border-radius: 50%;
+    animation: spin 0.6s linear infinite;
+    vertical-align: middle;
+}
+
+@keyframes spin {
+    to { transform: rotate(360deg); }
+}
+
 .launch-btn.reset {
-    border-color: #555;
-    color: #aaa;
-    background: #222;
+    border-color: #1565c0;
+    color: #42a5f5;
+    background:
+        repeating-linear-gradient(
+            -45deg,
+            rgba(21, 101, 192, 0.15),
+            rgba(21, 101, 192, 0.15) 4px,
+            transparent 4px,
+            transparent 8px
+        ),
+        #0a1420;
 }
 
 .launch-btn.reset:hover {
-    border-color: #888;
+    border-color: #42a5f5;
+    background:
+        repeating-linear-gradient(
+            -45deg,
+            rgba(66, 165, 245, 0.25),
+            rgba(66, 165, 245, 0.25) 4px,
+            transparent 4px,
+            transparent 8px
+        ),
+        #0e1e30;
 }
 
 .prebuilt-dropdown {

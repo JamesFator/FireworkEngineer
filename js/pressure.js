@@ -1,5 +1,4 @@
-import { MAT, PRESSURE_FORCE_MULT, CARDBOARD_STRENGTH, SPARKLE_EJECT_SPEED } from './constants.js';
-import { MATERIALS } from './materials.js';
+import { MAT, PRESSURE_FORCE_MULT, CARDBOARD_STRENGTH } from './constants.js';
 
 export class PressureSystem {
     constructor(grid, rigidBodySystem, particles) {
@@ -231,106 +230,9 @@ export class PressureSystem {
     }
 
     checkRupture(group, pressure) {
-        const grid = this.grid;
-
-        // Find the thinnest section of cardboard to rupture
-        // Check each cardboard cell — ones with fewer cardboard neighbors are weaker
-        let weakestCells = [];
-        let minNeighborCount = 5;
-
-        for (const cell of group.cells) {
-            let cardboardNeighbors = 0;
-            const dirs = [[0, -1], [0, 1], [-1, 0], [1, 0]];
-            for (const [dx, dy] of dirs) {
-                const nx = cell.x + dx;
-                const ny = cell.y + dy;
-                if (grid.inBounds(nx, ny)) {
-                    const ni = grid.index(nx, ny);
-                    if (grid.materialId[ni] === MAT.CARDBOARD && grid.groupId[ni] === group.id) {
-                        cardboardNeighbors++;
-                    }
-                }
-            }
-            if (cardboardNeighbors < minNeighborCount) {
-                minNeighborCount = cardboardNeighbors;
-                weakestCells = [cell];
-            } else if (cardboardNeighbors === minNeighborCount) {
-                weakestCells.push(cell);
-            }
-        }
-
-        // Rupture the weakest cells and their neighbors
-        const enclosed = group.enclosedCells || this.rigidBodies.findEnclosedCells(group);
-
-        // Find center of enclosed region for explosion direction
-        let cx = 0, cy = 0;
-        for (const cell of enclosed) {
-            cx += cell.x;
-            cy += cell.y;
-        }
-        if (enclosed.length > 0) {
-            cx /= enclosed.length;
-            cy /= enclosed.length;
-        }
-
-        // Break the weakest cardboard cells
-        const toBreak = new Set();
-        for (const cell of weakestCells) {
-            toBreak.add(`${cell.x},${cell.y}`);
-            // Also break adjacent cardboard
-            const dirs = [[0, -1], [0, 1], [-1, 0], [1, 0]];
-            for (const [dx, dy] of dirs) {
-                const nx = cell.x + dx;
-                const ny = cell.y + dy;
-                if (grid.inBounds(nx, ny)) {
-                    const ni = grid.index(nx, ny);
-                    if (grid.materialId[ni] === MAT.CARDBOARD && grid.groupId[ni] === group.id) {
-                        toBreak.add(`${nx},${ny}`);
-                    }
-                }
-            }
-        }
-
-        // Destroy the broken cardboard
-        for (const key of toBreak) {
-            const [x, y] = key.split(',').map(Number);
-            grid.setMaterial(x, y, MAT.EMPTY);
-        }
-
-        // Convert enclosed sparkle cells to free particles
-        const ejectSpeed = SPARKLE_EJECT_SPEED * Math.min(pressure * 2, 3);
-        for (const cell of enclosed) {
-            const gi = grid.index(cell.x, cell.y);
-            const matId = grid.materialId[gi];
-            const mat = MATERIALS[matId];
-
-            if (mat && mat.sparkleColor) {
-                // Direction away from center
-                const dx = cell.x - cx;
-                const dy = cell.y - cy;
-                const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-
-                // Add some randomness
-                const angle = Math.atan2(dy, dx) + (Math.random() - 0.5) * 1.0;
-                const speed = ejectSpeed * (0.5 + Math.random() * 0.5);
-
-                this.particles.add(
-                    cell.x, cell.y,
-                    Math.cos(angle) * speed + (group.velX || 0),
-                    Math.sin(angle) * speed + (group.velY || 0),
-                    mat.sparkleColor[0], mat.sparkleColor[1], mat.sparkleColor[2],
-                    mat.sparkleLife || 120,
-                    1 + Math.random() * 2
-                );
-
-                // Remove from grid
-                grid.setMaterial(cell.x, cell.y, MAT.EMPTY);
-            } else if (matId === MAT.GAS) {
-                // Gas just dissipates
-                grid.setMaterial(cell.x, cell.y, MAT.EMPTY);
-            }
-        }
-
+        // Flag for full detonation — detonateGroups() in simulation.js handles
+        // the actual destruction, sparkle ejection, and debris particles.
+        group.pendingDetonation = true;
         group.shouldRupture = true;
         group.rupturePressure = pressure;
     }

@@ -51,6 +51,7 @@ Click **Pre-builts** for ready-made fireworks:
 
 - **Simple Rocket** — Basic tube with powder and a fuse.
 - **Star Burst** — Two-phase firework: a powder-filled tube launches the shell upward, then a burst charge in the bulb detonates the sparkles at peak altitude.
+- **Bomb** — A sealed thin-walled box of powder. Demonstrates what happens when you don't build thick enough walls — it ruptures on the pad instead of flying.
 - **Test Rocket** — Minimal design used by the test suite.
 
 ### Launch Phase
@@ -62,7 +63,9 @@ Click **Launch!** to simulate. The game:
 3. Sets a fixed camera showing ground to peak altitude
 4. Auto-ignites the lowest fuse cell and runs the physics simulation
 5. Fuse burns, powder ignites, gas builds pressure, the shell lifts off
-6. If pressure exceeds shell strength or sparkles chain-react, the shell bursts and sparkles fly outward radially
+6. If pressure exceeds shell strength or sparkles chain-react, the shell detonates — cardboard becomes burning debris and sparkles fly outward radially
+
+**Tip:** Thin-walled shells will rupture from pressure before generating enough thrust to fly. Build thicker walls (2-3 cells) for the tube portion, or your rocket becomes a bomb!
 
 Click **Reset** to return to the design grid.
 
@@ -91,7 +94,7 @@ FireworkEngineer/
     ├── ui.js           # Toolbar, drawing tools, undo/redo, cursor overlays
     ├── tools.js        # Shape computation (circle/square) and flood fill
     ├── prebuilts.js    # Pre-made firework designs
-    └── tests.js        # Automated test suite (110 tests)
+    └── tests.js        # Automated test suite (112 tests)
 ```
 
 ### Key Systems
@@ -100,9 +103,11 @@ FireworkEngineer/
 
 **Rigid Bodies** — Connected cardboard cells are detected via flood-fill each tick and move as a unit (translation only). Interior contents (powder, sparkles, gas) move with the shell.
 
-**Pressure** — Gas produced by burning powder fills enclosed regions. Pressure = gas density. Force is applied to enclosing walls. An open-bottom nozzle provides thrust (gas vents downward, shell pushes upward). Enclosed regions are split into independent sub-chambers so a tube and bulb get separate pressure.
+**Pressure** — Gas produced by burning powder fills enclosed regions. Pressure = gas density. Force is applied to enclosing walls. An open-bottom nozzle provides thrust (gas vents downward, shell pushes upward). Enclosed regions are split into independent sub-chambers so a tube and bulb get separate pressure. Overpressure triggers detonation.
 
-**Free Particles** — When sparkles ignite (from heat or chain reaction), they leave the grid and become floating-point particles with continuous gravity, drag, and additive-blend glow rendering. Particles inherit the shell's velocity at the moment of ejection.
+**Detonation** — When sparkles ignite inside a shell or pressure exceeds the shell's strength, the entire shell detonates: all cardboard becomes burning debris particles and all enclosed sparkles eject radially. Both debris and sparkles inherit the shell's momentum. This is a single coordinated event, not a gradual breakage.
+
+**Free Particles** — Sparkles and cardboard debris become floating-point particles with continuous gravity, drag, and additive-blend glow rendering. Sparkles last ~120 ticks; debris burns up in ~20 ticks.
 
 ### Two-Phase Firework Design (Star Burst)
 

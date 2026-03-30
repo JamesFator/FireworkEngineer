@@ -1,4 +1,4 @@
-import { BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT, LAUNCH_GRID_WIDTH, LAUNCH_GRID_HEIGHT, PRESIM_GRID_HEIGHT, PHASE_DESIGN, PHASE_LAUNCH, MAT, RIGID_BODY_GRAVITY, SPARKLE_EJECT_SPEED, PARTICLE_GRAVITY } from './constants.js';
+import { BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT, LAUNCH_GRID_WIDTH, LAUNCH_GRID_HEIGHT, PRESIM_GRID_HEIGHT, PHASE_DESIGN, PHASE_LAUNCH, MAT, RIGID_BODY_GRAVITY, RUPTURE_EJECT_SPEED, PARTICLE_GRAVITY } from './constants.js';
 import { Grid } from './grid.js';
 import { Renderer } from './renderer.js';
 import { Camera } from './camera.js';
@@ -53,7 +53,10 @@ class Game {
 
     togglePhase() {
         if (this.phase === PHASE_DESIGN) {
-            this.startLaunch();
+            // Show spinner, then defer launch so the DOM can repaint
+            this.ui.launchBtn.textContent = 'Simulating';
+            this.ui.launchBtn.classList.add('simulating');
+            setTimeout(() => this.startLaunch(), 20);
         } else {
             this.resetToDesign();
         }
@@ -204,19 +207,21 @@ class Game {
         }
 
         let heightAboveGround;
-        const particleSpread = SPARKLE_EJECT_SPEED * SPARKLE_EJECT_SPEED / (2 * PARTICLE_GRAVITY);
+        const particleSpread = RUPTURE_EJECT_SPEED * RUPTURE_EJECT_SPEED / (2 * PARTICLE_GRAVITY);
 
         if (burstTick !== -1) {
+            // Burst observed — use actual tracked peak (includes particle positions)
             heightAboveGround = groundY - highestY;
         } else if (peakVel > 0.5) {
-            // Extrapolate from max velocity: total flight = v²/(2g), starting from ground.
-            // This assumes all velocity is achieved near ground (thrust phase is short
-            // relative to total flight). Add particle spread for the burst.
+            // Shell exited grid without bursting — extrapolate from max velocity
             const totalFlight = peakVel * peakVel / (2 * RIGID_BODY_GRAVITY);
             heightAboveGround = totalFlight + particleSpread;
         } else {
             return null;
         }
+
+        // Minimum height so the camera isn't uselessly tight
+        heightAboveGround = Math.max(heightAboveGround, 300);
 
         return { totalHeight: heightAboveGround };
     }
