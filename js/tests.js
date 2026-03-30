@@ -6,6 +6,7 @@ import { PressureSystem } from './pressure.js';
 import { ParticleSystem } from './particles.js';
 import { Simulation } from './simulation.js';
 import { computeCircleCells, computeSquareCells, floodFill } from './tools.js';
+import { loadBottleRocket, loadBomb } from './prebuilts.js';
 
 let passed = 0;
 let failed = 0;
@@ -534,6 +535,180 @@ console.log('--- Star Burst Launch + Explosion Test ---');
     assert(remainingCardboard < cardboardCount * 0.1,
         `shell cardboard destroyed (${remainingCardboard} remaining of ${cardboardCount})`);
     assert(sim.hasRuptured, 'hasRuptured flag set after detonation');
+}
+
+// === Bottle Rocket Launch + Explosion Test ===
+console.log('--- Bottle Rocket Launch + Explosion Test ---');
+
+{
+    const W = 100, H = 3000;
+    const g = new Grid(W, H);
+    const cx = Math.floor(W / 2);
+    const wallT = 2;
+
+    // Ground + tube (same setup as Star Burst test)
+    const tubeBottomY = H - 5;
+    for (let x = 0; x < W; x++) {
+        for (let dy = 0; dy < wallT; dy++) g.setMaterial(x, tubeBottomY - dy, MAT.LAUNCHER);
+    }
+    const groundTopY = tubeBottomY - wallT + 1;
+
+    // Build Bottle Rocket in a temp grid, then copy into launch world
+    const buildGrid = new Grid(250, 250);
+    loadBottleRocket(buildGrid);
+
+    // Find bounding box
+    let bMinX = 250, bMaxX = 0, bMinY = 250, bMaxY = 0;
+    for (let y = 0; y < 250; y++) for (let x = 0; x < 250; x++) {
+        if (buildGrid.getMaterial(x, y) !== 0) {
+            bMinX = Math.min(bMinX, x); bMaxX = Math.max(bMaxX, x);
+            bMinY = Math.min(bMinY, y); bMaxY = Math.max(bMaxY, y);
+        }
+    }
+    const shellW = bMaxX - bMinX + 1, shellH = bMaxY - bMinY + 1;
+
+    // Tube walls
+    const tubePad = 2, tubeInnerW = shellW + tubePad * 2, tubeOuterW = tubeInnerW + wallT * 2;
+    const tubeX = Math.floor((W - tubeOuterW) / 2);
+    const ltubeH = shellH + 10;
+    for (let y = groundTopY - ltubeH; y <= groundTopY; y++) {
+        for (let x = tubeX; x < tubeX + tubeOuterW; x++) {
+            if (x < tubeX + wallT || x >= tubeX + tubeOuterW - wallT) g.setMaterial(x, y, MAT.LAUNCHER);
+        }
+    }
+
+    // Place shell
+    const shellDstX = tubeX + wallT + tubePad;
+    let cbo = shellH - 1;
+    for (let dy = shellH - 1; dy >= 0; dy--) {
+        let found = false;
+        for (let dx = 0; dx < shellW; dx++) {
+            if (buildGrid.getMaterial(bMinX + dx, bMinY + dy) === MAT.CARDBOARD) { cbo = dy; found = true; break; }
+        }
+        if (found) break;
+    }
+    const shellDstY = groundTopY - 1 - cbo;
+    g.copyFrom(buildGrid, bMinX, bMinY, shellW, shellH, shellDstX, shellDstY, true);
+
+    // Ignite lowest fuse
+    for (let y = H - 1; y >= 0; y--) {
+        if (g.getMaterial(cx, y) === MAT.FUSE) { g.temperature[g.index(cx, y)] = 10.0; break; }
+    }
+
+    const particles = new ParticleSystem();
+    const sim = new Simulation(g, particles);
+
+    let maxDeltaY = 0;
+    let initialCardboardY = 0, cardboardCount = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        if (g.getMaterial(x, y) === MAT.CARDBOARD) { initialCardboardY += y; cardboardCount++; }
+    }
+    const initialAvgY = cardboardCount > 0 ? initialCardboardY / cardboardCount : 0;
+
+    let particlesEmitted = false;
+    for (let i = 0; i < 500; i++) {
+        sim.tick();
+        let sumY = 0, count = 0;
+        for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+            if (g.getMaterial(x, y) === MAT.CARDBOARD) { sumY += y; count++; }
+        }
+        if (count > 0) {
+            const deltaY = initialAvgY - sumY / count;
+            if (deltaY > maxDeltaY) maxDeltaY = deltaY;
+        }
+        if (particles.count > 0) particlesEmitted = true;
+    }
+
+    assert(maxDeltaY > 100, `Bottle Rocket rose significantly (deltaY=${maxDeltaY.toFixed(1)})`);
+    assert(particlesEmitted, 'Bottle Rocket emitted particles (burst charge detonated)');
+    assert(sim.hasRuptured, 'Bottle Rocket shell ruptured');
+}
+
+// === Bomb Rupture-on-Pad Test ===
+console.log('--- Bomb Rupture-on-Pad Test ---');
+
+{
+    const W = 100, H = 500;
+    const g = new Grid(W, H);
+    const cx = Math.floor(W / 2);
+    const wallT = 3;
+
+    // Ground
+    const tubeBottomY = H - 5;
+    for (let x = 0; x < W; x++) {
+        for (let dy = 0; dy < wallT; dy++) g.setMaterial(x, tubeBottomY - dy, MAT.LAUNCHER);
+    }
+    const groundTopY = tubeBottomY - wallT + 1;
+
+    // Build bomb
+    const buildGrid = new Grid(250, 250);
+    loadBomb(buildGrid);
+
+    let bMinX = 250, bMaxX = 0, bMinY = 250, bMaxY = 0;
+    for (let y = 0; y < 250; y++) for (let x = 0; x < 250; x++) {
+        if (buildGrid.getMaterial(x, y) !== 0) {
+            bMinX = Math.min(bMinX, x); bMaxX = Math.max(bMaxX, x);
+            bMinY = Math.min(bMinY, y); bMaxY = Math.max(bMaxY, y);
+        }
+    }
+    const shellW = bMaxX - bMinX + 1, shellH = bMaxY - bMinY + 1;
+
+    // Tube walls
+    const tubePad = 2, tubeInnerW = shellW + tubePad * 2, tubeOuterW = tubeInnerW + wallT * 2;
+    const tubeX = Math.floor((W - tubeOuterW) / 2);
+    for (let y = groundTopY - shellH - 10; y <= groundTopY; y++) {
+        for (let x = tubeX; x < tubeX + tubeOuterW; x++) {
+            if (x < tubeX + wallT || x >= tubeX + tubeOuterW - wallT) g.setMaterial(x, y, MAT.LAUNCHER);
+        }
+    }
+
+    // Place bomb
+    const shellDstX = tubeX + wallT + tubePad;
+    let cbo = shellH - 1;
+    for (let dy = shellH - 1; dy >= 0; dy--) {
+        let found = false;
+        for (let dx = 0; dx < shellW; dx++) {
+            if (buildGrid.getMaterial(bMinX + dx, bMinY + dy) === MAT.CARDBOARD) { cbo = dy; found = true; break; }
+        }
+        if (found) break;
+    }
+    const shellDstY = groundTopY - 1 - cbo;
+    g.copyFrom(buildGrid, bMinX, bMinY, shellW, shellH, shellDstX, shellDstY, true);
+
+    // Ignite lowest fuse
+    for (let y = shellDstY + shellH - 1; y >= shellDstY; y--) {
+        for (let x = shellDstX; x < shellDstX + shellW; x++) {
+            if (g.getMaterial(x, y) === MAT.FUSE) { g.temperature[g.index(x, y)] = 10.0; y = -1; break; }
+        }
+    }
+
+    // Record initial shell position
+    let initialShellMinY = H;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        if (g.getMaterial(x, y) === MAT.CARDBOARD && y < initialShellMinY) initialShellMinY = y;
+    }
+
+    const particles = new ParticleSystem();
+    const sim = new Simulation(g, particles);
+
+    let rupturedTick = -1;
+    let shellRiseAtRupture = 0;
+    for (let i = 0; i < 100; i++) {
+        sim.tick();
+        if (sim.hasRuptured && rupturedTick === -1) {
+            rupturedTick = i;
+            // Check how far the shell moved before rupturing
+            let currentMinY = H;
+            for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+                if (g.getMaterial(x, y) === MAT.CARDBOARD && y < currentMinY) currentMinY = y;
+            }
+            shellRiseAtRupture = initialShellMinY - currentMinY;
+        }
+    }
+
+    assert(sim.hasRuptured, 'Bomb ruptured');
+    assert(rupturedTick < 60, `Bomb ruptured quickly (tick ${rupturedTick})`);
+    assert(shellRiseAtRupture < 50, `Bomb ruptured near pad (rose only ${shellRiseAtRupture} cells)`);
 }
 
 // === Drawing Tools Tests ===

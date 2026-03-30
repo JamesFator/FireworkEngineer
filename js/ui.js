@@ -575,9 +575,12 @@ export class UI {
         if (phase === PHASE_LAUNCH) {
             this.launchBtn.textContent = 'Reset';
             this.launchBtn.classList.add('reset');
+            // Grey out everything except the reset button
+            document.getElementById('toolbar').classList.add('launch-mode');
         } else {
             this.launchBtn.textContent = 'Launch!';
             this.launchBtn.classList.remove('reset');
+            document.getElementById('toolbar').classList.remove('launch-mode');
         }
     }
 }

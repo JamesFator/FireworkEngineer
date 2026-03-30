@@ -25,6 +25,18 @@ body {
     z-index: 10;
 }
 
+#toolbar.launch-mode .material-btn,
+#toolbar.launch-mode .tool-btn,
+#toolbar.launch-mode .brush-btn,
+#toolbar.launch-mode .action-btn:not(.launch-btn) {
+    opacity: 0.3;
+    pointer-events: none;
+}
+
+#toolbar.launch-mode .section-label {
+    opacity: 0.3;
+}
+
 .toolbar-section {
     display: flex;
     align-items: center;

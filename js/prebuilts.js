@@ -1,13 +1,13 @@
 import { MAT, BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT } from './constants.js';
 
 export const PREBUILTS = [
-    { name: 'Simple Rocket', fn: loadSimpleRocket },
+    { name: 'Bottle Rocket', fn: loadBottleRocket },
     { name: 'Star Burst', fn: loadStarBurst },
     { name: 'Bomb', fn: loadBomb },
     { name: 'Test Rocket', fn: loadTestRocket },
 ];
 
-export function loadSimpleRocket(grid) {
+export function loadBottleRocket(grid) {
     grid.clear();
 
     const cx = Math.floor(BUILD_GRID_WIDTH / 2);
@@ -17,6 +17,7 @@ export function loadSimpleRocket(grid) {
     const tubeH = 40;
     const halfW = Math.floor(tubeW / 2);
 
+    // 2-cell-thick walls
     for (let y = baseY - tubeH; y <= baseY; y++) {
         for (let t = 0; t < 2; t++) {
             grid.setMaterial(cx - halfW + t, y, MAT.CARDBOARD);
@@ -24,21 +25,20 @@ export function loadSimpleRocket(grid) {
         }
     }
 
+    // Closed top (2 layers)
     for (let x = cx - halfW; x < cx + halfW; x++) {
         grid.setMaterial(x, baseY - tubeH, MAT.CARDBOARD);
         grid.setMaterial(x, baseY - tubeH - 1, MAT.CARDBOARD);
     }
 
+    // Bottom powder (thrust charge)
     for (let y = baseY - 8; y <= baseY; y++) {
         for (let x = cx - halfW + 2; x < cx + halfW - 2; x++) {
             grid.setMaterial(x, y, MAT.BLACK_POWDER);
         }
     }
 
-    for (let y = baseY; y <= baseY + 10; y++) {
-        grid.setMaterial(cx, y, MAT.FUSE);
-    }
-
+    // Sparkles in upper section
     const sparkles = [MAT.SPARKLE_RED, MAT.SPARKLE_GOLD, MAT.SPARKLE_BLUE, MAT.SPARKLE_GREEN];
     for (let y = baseY - tubeH + 2; y < baseY - 12; y++) {
         for (let x = cx - halfW + 2; x < cx + halfW - 2; x++) {
@@ -47,10 +47,21 @@ export function loadSimpleRocket(grid) {
         }
     }
 
+    // Burst charge (upper powder section)
     for (let y = baseY - 14; y < baseY - 10; y++) {
         for (let x = cx - 2; x <= cx + 2; x++) {
             grid.setMaterial(x, y, MAT.BLACK_POWDER);
         }
+    }
+
+    // Fuse: runs from below the shell, up through the center to the burst charge
+    // External fuse below nozzle
+    for (let y = baseY + 1; y <= baseY + 5; y++) {
+        grid.setMaterial(cx, y, MAT.FUSE);
+    }
+    // Internal fuse up the center — connects thrust powder to burst charge
+    for (let y = baseY; y >= baseY - 10; y--) {
+        grid.setMaterial(cx, y, MAT.FUSE);
     }
 }
 
