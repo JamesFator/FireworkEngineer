@@ -266,3 +266,43 @@ body {
     flex: 1;
     cursor: crosshair;
 }
+
+
+/* ---- Live flight stats (below toolbar, plain text — no card) ---- */
+#flight-stats {
+    display: none;
+    padding: 3px 12px 4px;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 12px;
+    line-height: 1.35;
+    color: #bbb;
+    background: transparent;
+    border: none;
+    flex-shrink: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#flight-stats.visible {
+    display: block;
+}
+
+#flight-stats .hud-lbl {
+    color: #777;
+    letter-spacing: 0.05em;
+    font-size: 11px;
+    margin-right: 2px;
+}
+
+#flight-stats .hud-val {
+    color: #eee;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    margin-right: 14px;
+}
+
+#flight-stats.ruptured .hud-val[data-k="sparkles"],
+#flight-stats.ruptured .hud-val[data-k="debris"] {
+    color: #ffb74d;
+}

@@ -1,6 +1,6 @@
-import { PARTICLE_GRAVITY, PARTICLE_DRAG } from './constants.js';
+import { PARTICLE_GRAVITY, PARTICLE_DRAG_X, PARTICLE_DRAG_Y, PARTICLE_SPARKLE } from './constants.js';
 
-const MAX_PARTICLES = 10000;
+const MAX_PARTICLES = 14000;
 
 export class ParticleSystem {
     constructor() {
@@ -16,13 +16,26 @@ export class ParticleSystem {
         this.life = new Float32Array(MAX_PARTICLES);
         this.maxLife = new Float32Array(MAX_PARTICLES);
         this.size = new Float32Array(MAX_PARTICLES);
+        // Trail anchors (previous position)
+        this.px = new Float32Array(MAX_PARTICLES);
+        this.py = new Float32Array(MAX_PARTICLES);
+        this.trail = new Uint8Array(MAX_PARTICLES); // 1 = draw trail
+        this.kind = new Uint8Array(MAX_PARTICLES);  // PARTICLE_SPARKLE / PARTICLE_DEBRIS
+        this.grav = new Float32Array(MAX_PARTICLES);
+        this.dragX = new Float32Array(MAX_PARTICLES);
+        this.dragY = new Float32Array(MAX_PARTICLES);
+        // Ground plane Y (LAUNCHER top). Particles stop here instead of falling through.
+        // null = no ground collision (design / unit tests without a pad).
+        this.groundY = null;
     }
 
-    add(x, y, vx, vy, r, g, b, life, size) {
+    add(x, y, vx, vy, r, g, b, life, size, trail = false, opts = {}) {
         if (this.count >= MAX_PARTICLES) return;
         const i = this.count++;
         this.x[i] = x;
         this.y[i] = y;
+        this.px[i] = x;
+        this.py[i] = y;
         this.vx[i] = vx;
         this.vy[i] = vy;
         this.r[i] = r;
@@ -31,19 +44,37 @@ export class ParticleSystem {
         this.life[i] = life;
         this.maxLife[i] = life;
         this.size[i] = size;
+        this.trail[i] = trail ? 1 : 0;
+        this.kind[i] = opts.kind != null ? opts.kind : PARTICLE_SPARKLE;
+        this.grav[i] = opts.gravity != null ? opts.gravity : PARTICLE_GRAVITY;
+        // Prefer explicit dragX/dragY; fall back to legacy opts.drag for both axes
+        const legacy = opts.drag;
+        this.dragX[i] = opts.dragX != null ? opts.dragX : (legacy != null ? legacy : PARTICLE_DRAG_X);
+        this.dragY[i] = opts.dragY != null ? opts.dragY : (legacy != null ? legacy : PARTICLE_DRAG_Y);
     }
 
     update() {
+        const groundY = this.groundY;
         let i = 0;
         while (i < this.count) {
-            // Apply gravity and drag
-            this.vy[i] += PARTICLE_GRAVITY;
-            this.vx[i] *= PARTICLE_DRAG;
-            this.vy[i] *= PARTICLE_DRAG;
+            this.px[i] = this.x[i];
+            this.py[i] = this.y[i];
+
+            // Apply per-particle gravity and asymmetric drag (vx coasts longer)
+            this.vy[i] += this.grav[i];
+            this.vx[i] *= this.dragX[i];
+            this.vy[i] *= this.dragY[i];
 
             // Move
             this.x[i] += this.vx[i];
             this.y[i] += this.vy[i];
+
+            // Collide with ground plane (LAUNCHER top) — debris/sparkles stop, don't fall through
+            if (groundY != null && this.y[i] >= groundY) {
+                this.y[i] = groundY;
+                if (this.vy[i] > 0) this.vy[i] = 0;
+                this.vx[i] *= 0.7; // ground friction
+            }
 
             // Age
             this.life[i] -= 1;
@@ -54,6 +85,8 @@ export class ParticleSystem {
                 if (i < this.count) {
                     this.x[i] = this.x[this.count];
                     this.y[i] = this.y[this.count];
+                    this.px[i] = this.px[this.count];
+                    this.py[i] = this.py[this.count];
                     this.vx[i] = this.vx[this.count];
                     this.vy[i] = this.vy[this.count];
                     this.r[i] = this.r[this.count];
@@ -62,8 +95,12 @@ export class ParticleSystem {
                     this.life[i] = this.life[this.count];
                     this.maxLife[i] = this.maxLife[this.count];
                     this.size[i] = this.size[this.count];
+                    this.trail[i] = this.trail[this.count];
+                    this.kind[i] = this.kind[this.count];
+                    this.grav[i] = this.grav[this.count];
+                    this.dragX[i] = this.dragX[this.count];
+                    this.dragY[i] = this.dragY[this.count];
                 }
-                // Don't increment i — we need to process the swapped particle
             } else {
                 i++;
             }

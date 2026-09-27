@@ -65,6 +65,8 @@ export class UI {
         this.redoStack = [];
         this.maxUndo = 10;
 
+        this._hudEl = null;
+
         this.buildToolbar();
         this.bindCanvasEvents();
         this.bindKeyboardEvents();
@@ -203,6 +205,7 @@ export class UI {
         this.launchBtn = document.createElement('button');
         this.launchBtn.className = 'action-btn launch-btn';
         this.launchBtn.textContent = 'Launch!';
+        this.launchBtn.title = 'Launch (Space / L)';
         this.launchBtn.addEventListener('click', () => this.game.togglePhase());
         actionsDiv.appendChild(this.launchBtn);
 
@@ -435,9 +438,37 @@ export class UI {
 
     bindKeyboardEvents() {
         window.addEventListener('keydown', (e) => {
+            // Ignore when typing in inputs (none currently, but safe)
+            const tag = (e.target && e.target.tagName) || '';
+            if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
             if (e.key === 'Escape') {
                 this.cancelShape();
             }
+
+            // R = reset to design
+            if (e.key === 'r' || e.key === 'R') {
+                if (e.ctrlKey || e.metaKey) return; // don't steal browser reload chords oddly
+                e.preventDefault();
+                if (this.game.phase === PHASE_LAUNCH) {
+                    this.game.resetToDesign();
+                }
+                return;
+            }
+
+            // Space / L = launch or reset
+            if (e.key === ' ' || e.key === 'l' || e.key === 'L') {
+                e.preventDefault();
+                if (this.game.phase === PHASE_DESIGN) {
+                    // Don't launch while simulating
+                    if (this.launchBtn.classList.contains('simulating')) return;
+                    this.game.togglePhase();
+                } else {
+                    this.game.resetToDesign();
+                }
+                return;
+            }
+
             if (e.key === 'z' && (e.ctrlKey || e.metaKey) && e.shiftKey) {
                 e.preventDefault();
                 this.redo();
@@ -567,6 +598,53 @@ export class UI {
     }
 
     // ----------------------------------------------------------------
+    // Live flight stats (below toolbar, plain text — no card)
+    // ----------------------------------------------------------------
+
+    showHud() {
+        const el = document.getElementById('flight-stats');
+        if (!el) return;
+        el.innerHTML = `
+            <span class="hud-lbl">HEIGHT</span> <span class="hud-val" data-k="height">0</span>
+            <span class="hud-lbl">PEAK</span> <span class="hud-val" data-k="peak">0</span>
+            <span class="hud-lbl">SPARKLES</span> <span class="hud-val" data-k="sparkles">0</span>
+            <span class="hud-lbl">DEBRIS</span> <span class="hud-val" data-k="debris">0</span>
+            <span class="hud-lbl">VEL</span> <span class="hud-val" data-k="vel">0</span>
+        `;
+        el.classList.add('visible');
+        el.classList.remove('ruptured');
+        this._hudEl = el;
+        if (this.game && this.game.resizeCanvas) this.game.resizeCanvas();
+    }
+
+    hideHud() {
+        const el = document.getElementById('flight-stats');
+        if (el) {
+            el.classList.remove('visible', 'ruptured');
+            el.innerHTML = '';
+        }
+        this._hudEl = null;
+        // Remove any leftover overlay HUD from older builds
+        const leftover = document.getElementById('flight-hud');
+        if (leftover) leftover.remove();
+        if (this.game && this.game.resizeCanvas) this.game.resizeCanvas();
+    }
+
+    updateHud(flight) {
+        if (!this._hudEl || !flight) return;
+        const set = (k, v) => {
+            const node = this._hudEl.querySelector(`[data-k="${k}"]`);
+            if (node) node.textContent = v;
+        };
+        set('height', Math.round(flight.currentHeight));
+        set('peak', Math.round(flight.peakHeight));
+        set('sparkles', flight.currentSparkles);
+        set('debris', flight.currentDebris);
+        set('vel', flight.velocity.toFixed(1));
+        this._hudEl.classList.toggle('ruptured', !!flight.ruptured);
+    }
+
+    // ----------------------------------------------------------------
     // Phase UI
     // ----------------------------------------------------------------
 
@@ -581,6 +659,7 @@ export class UI {
             this.launchBtn.textContent = 'Launch!';
             this.launchBtn.classList.remove('reset');
             document.getElementById('toolbar').classList.remove('launch-mode');
+            this.hideHud();
         }
     }
 }

@@ -110,6 +110,19 @@ export const MATERIALS = {
         fixed: true,
         internal: true,
     },
+    // Filler: light packing that fills a chamber so pressure has interior to push against.
+    // Not cardboard (no rigid walls). Ignites easily and burns away in a few ticks with
+    // no thrust gas and no long-lived particles — clears space so sparkles can eject.
+    [MAT.FILLER]: {
+        id: MAT.FILLER,
+        name: 'Filler',
+        color: '#C4B498',
+        toolColor: '#D4C4A0',
+        density: 1,
+        ignitionTemp: 0.6,
+        burnRate: 0.5,
+        gasOutput: 0,
+    },
 };
 
 // Materials available in the toolbar (excludes internal-only materials)

@@ -1,4 +1,10 @@
-import { MAT } from './constants.js';
+import {
+    MAT, PARTICLE_GRAVITY, PARTICLE_DRAG_X, PARTICLE_DRAG_Y,
+    DEBRIS_GRAVITY, DEBRIS_DRAG_X, DEBRIS_DRAG_Y,
+    PARTICLE_SPARKLE, PARTICLE_DEBRIS,
+    MAX_EJECT_IMPULSE, DEBRIS_IMPULSE_FACTOR,
+    CARDBOARD_IMPULSE_FALLOFF, DISINTEGRATE_IMPULSE, TEAR_IMPULSE,
+} from './constants.js';
 import { MATERIALS } from './materials.js';
 import { Grid } from './grid.js';
 import { RigidBodySystem } from './rigidBody.js';
@@ -6,7 +12,7 @@ import { PressureSystem } from './pressure.js';
 import { ParticleSystem } from './particles.js';
 import { Simulation } from './simulation.js';
 import { computeCircleCells, computeSquareCells, floodFill } from './tools.js';
-import { loadBottleRocket, loadBomb, loadDelayedFuse } from './prebuilts.js';
+import { loadBottleRocket, loadBomb, loadDelayedFuse, loadTestRocket, loadStarBurst } from './prebuilts.js';
 
 let passed = 0;
 let failed = 0;
@@ -75,6 +81,11 @@ console.log('--- Material Tests ---');
     assert(MATERIALS[MAT.LAUNCHER] !== undefined, 'LAUNCHER material exists');
     assert(MATERIALS[MAT.LAUNCHER].fixed, 'LAUNCHER is fixed');
     assert(MATERIALS[MAT.GAS].isGas, 'GAS has isGas flag');
+    assert(MATERIALS[MAT.FILLER] !== undefined, 'FILLER material exists');
+    assert(MAT.FILLER === 11, 'FILLER id is 11 (no collision)');
+    assert(MATERIALS[MAT.FILLER].ignitionTemp < MATERIALS[MAT.CARDBOARD].ignitionTemp, 'FILLER ignites easier than cardboard');
+    assert(MATERIALS[MAT.FILLER].burnRate > MATERIALS[MAT.BLACK_POWDER].burnRate, 'FILLER burns faster than powder');
+    assert(!MATERIALS[MAT.FILLER].gasOutput, 'FILLER produces no thrust gas');
 
     // Check all sparkle materials have sparkleColor
     for (const id of [MAT.SPARKLE_RED, MAT.SPARKLE_GREEN, MAT.SPARKLE_BLUE, MAT.SPARKLE_GOLD]) {
@@ -307,7 +318,7 @@ console.log('--- Simulation Tests ---');
 console.log('--- Star Burst Launch + Explosion Test ---');
 
 {
-    // Build a Star Burst firework (circular bulb design) in a launch tube.
+    // Use the Star Burst prebuilt (filler bulb + red star sparkles + powder tube).
     // Verify: 1) it rises significantly, 2) it eventually explodes sparkle particles.
 
     const W = 100;
@@ -325,13 +336,39 @@ console.log('--- Star Burst Launch + Explosion Test ---');
     }
     const groundTopY = tubeBottomY - wallT + 1;
 
-    // === LAUNCHER tube (U-shape around the firework) ===
-    const shellOuterW = 34;
+    // Build Star Burst in design grid, then copy into launch world
+    const buildGrid = new Grid(250, 250);
+    loadStarBurst(buildGrid);
+
+    // Sanity: bulb is mostly filler with a red-star sparkle silhouette
+    let fillerCount = 0, redCount = 0, otherSparkle = 0;
+    for (let y = 0; y < 250; y++) {
+        for (let x = 0; x < 250; x++) {
+            const m = buildGrid.getMaterial(x, y);
+            if (m === MAT.FILLER) fillerCount++;
+            if (m === MAT.SPARKLE_RED) redCount++;
+            if (m === MAT.SPARKLE_GREEN || m === MAT.SPARKLE_BLUE || m === MAT.SPARKLE_GOLD) otherSparkle++;
+        }
+    }
+    assert(fillerCount > 50, `Star Burst bulb uses filler packing (filler=${fillerCount})`);
+    assert(redCount > 20, `Star Burst has red star sparkles (red=${redCount})`);
+    assert(otherSparkle === 0, `Star Burst sparkles are red-only (other=${otherSparkle})`);
+
+    let bMinX = 250, bMaxX = 0, bMinY = 250, bMaxY = 0;
+    for (let y = 0; y < 250; y++) for (let x = 0; x < 250; x++) {
+        if (buildGrid.getMaterial(x, y) !== 0) {
+            bMinX = Math.min(bMinX, x); bMaxX = Math.max(bMaxX, x);
+            bMinY = Math.min(bMinY, y); bMaxY = Math.max(bMaxY, y);
+        }
+    }
+    const shellW = bMaxX - bMinX + 1, shellH = bMaxY - bMinY + 1;
+
+    // === LAUNCHER tube ===
     const tubePad = 3;
-    const tubeInnerW = shellOuterW + tubePad * 2;
+    const tubeInnerW = shellW + tubePad * 2;
     const tubeOuterW = tubeInnerW + wallT * 2;
     const ltubeX = Math.floor((W - tubeOuterW) / 2);
-    const ltubeH = 60;
+    const ltubeH = shellH + 10;
     for (let y = groundTopY - ltubeH; y <= groundTopY; y++) {
         for (let x = ltubeX; x < ltubeX + tubeOuterW; x++) {
             const isLeft = x < ltubeX + wallT;
@@ -342,92 +379,17 @@ console.log('--- Star Burst Launch + Explosion Test ---');
         }
     }
 
-    // === FIREWORK SHELL (circular bulb + shorter tube) ===
-    const tubeHalfW = 5;
-    const tubeH = 25;
-    const baseY = groundTopY - 1;
-    const tubeTopY = baseY - tubeH + 1;
-
-    const bulbR = 14;
-    const overlap = 6;
-    const bulbCenterY = tubeTopY - bulbR + overlap;
-
-    // Draw shell outline (union of circle + tube)
-    const shellTopY = bulbCenterY - bulbR - wallT;
-    for (let y = shellTopY; y <= baseY; y++) {
-        const dy = y - bulbCenterY;
-        const cir2 = bulbR * bulbR - dy * dy;
-        const cor2 = (bulbR + wallT) * (bulbR + wallT) - dy * dy;
-        const circInner = cir2 > 0 ? Math.sqrt(cir2) : 0;
-        const circOuter = cor2 > 0 ? Math.sqrt(cor2) : 0;
-
-        const inTube = y >= tubeTopY;
-        const inner = Math.max(circInner, inTube ? tubeHalfW : 0);
-        const outer = Math.max(circOuter, inTube ? tubeHalfW + wallT : 0);
-        if (outer < 1) continue;
-
-        for (let x = cx - Math.ceil(outer); x <= cx + Math.ceil(outer); x++) {
-            const dx = Math.abs(x - cx);
-            if (dx >= inner - 0.5 && dx <= outer + 0.5) {
-                if (y === baseY && Math.abs(x - cx) < 2) continue;
-                g.setMaterial(x, y, MAT.CARDBOARD);
-            }
+    const shellDstX = ltubeX + wallT + tubePad;
+    let cbo = shellH - 1;
+    for (let dy = shellH - 1; dy >= 0; dy--) {
+        let found = false;
+        for (let dx = 0; dx < shellW; dx++) {
+            if (buildGrid.getMaterial(bMinX + dx, bMinY + dy) === MAT.CARDBOARD) { cbo = dy; found = true; break; }
         }
+        if (found) break;
     }
-
-    // Black powder in the bottom of the tube
-    const powderTopY = baseY - 18;
-    for (let y = baseY - 1; y >= powderTopY; y--) {
-        for (let x = cx - tubeHalfW; x <= cx + tubeHalfW - 1; x++) {
-            if (x === cx) continue;
-            if (g.isEmpty(x, y)) g.setMaterial(x, y, MAT.BLACK_POWDER);
-        }
-    }
-
-    // Thermal barrier at tube top — spans full interior width
-    const barrierDy = tubeTopY - bulbCenterY;
-    const barrierCir2 = bulbR * bulbR - barrierDy * barrierDy;
-    const barrierInner = barrierCir2 > 0 ? Math.ceil(Math.sqrt(barrierCir2)) : tubeHalfW;
-    for (let x = cx - barrierInner; x <= cx + barrierInner; x++) {
-        g.setMaterial(x, tubeTopY, MAT.CARDBOARD);
-    }
-
-    // Tube fuse: from nozzle up through tube center, stops at the barrier
-    for (let y = baseY; y >= tubeTopY + 1; y--) {
-        g.setMaterial(cx, y, MAT.FUSE);
-    }
-
-    // Bulb fuse: from just above the barrier up to bulb center
-    for (let y = tubeTopY - 1; y >= bulbCenterY; y--) {
-        g.setMaterial(cx, y, MAT.FUSE);
-    }
-
-    // Burst charge (circular powder at bulb center)
-    const burstR = 4;
-    for (let dy = -burstR; dy <= burstR; dy++) {
-        for (let dx = -burstR; dx <= burstR; dx++) {
-            if (dx * dx + dy * dy <= burstR * burstR) {
-                g.setMaterial(cx + dx, bulbCenterY + dy, MAT.BLACK_POWDER);
-            }
-        }
-    }
-
-    // Sparkles fill bulb interior (above tube to avoid powder contact)
-    const sparkles = [MAT.SPARKLE_RED, MAT.SPARKLE_GOLD, MAT.SPARKLE_BLUE, MAT.SPARKLE_GREEN];
-    for (let y = bulbCenterY - bulbR + 1; y < tubeTopY; y++) {
-        for (let x = cx - bulbR + 1; x <= cx + bulbR - 1; x++) {
-            const dx = x - cx;
-            const ddy = y - bulbCenterY;
-            if (dx * dx + ddy * ddy < (bulbR - 1) * (bulbR - 1) && g.isEmpty(x, y)) {
-                g.setMaterial(x, y, sparkles[Math.floor(Math.random() * sparkles.length)]);
-            }
-        }
-    }
-
-    // External fuse below nozzle (extends into ground for pressure-release)
-    for (let y = baseY + 1; y <= baseY + 10; y++) {
-        g.setMaterial(cx, y, MAT.FUSE);
-    }
+    const shellDstY = groundTopY - 1 - cbo;
+    g.copyFrom(buildGrid, bMinX, bMinY, shellW, shellH, shellDstX, shellDstY, true);
 
     // Record initial cardboard position
     let initialCardboardY = 0;
@@ -442,30 +404,34 @@ console.log('--- Star Burst Launch + Explosion Test ---');
     }
     const initialAvgY = initialCardboardY / cardboardCount;
 
-    // Ignite the lowest fuse cell
-    let lowestFuseY = -1;
+    // Ignite the lowest fuse cell (anywhere — shell may not be centered on cx)
+    let lowestFuseX = -1, lowestFuseY = -1;
     for (let y = H - 1; y >= 0; y--) {
-        if (g.getMaterial(cx, y) === MAT.FUSE) { lowestFuseY = y; break; }
+        for (let x = 0; x < W; x++) {
+            if (g.getMaterial(x, y) === MAT.FUSE) {
+                lowestFuseX = x; lowestFuseY = y; break;
+            }
+        }
+        if (lowestFuseY !== -1) break;
     }
-    g.temperature[g.index(cx, lowestFuseY)] = 10.0;
+    assert(lowestFuseY !== -1, 'Star Burst has a fuse to ignite');
+    g.temperature[g.index(lowestFuseX, lowestFuseY)] = 10.0;
 
     // Run simulation
     const particles = new ParticleSystem();
+    particles.groundY = groundTopY;
     const sim = new Simulation(g, particles);
 
     let maxDeltaY = 0;
     let particlesEmitted = false;
     let firstParticleTick = -1;
 
-    // Track radial ejection directions — check all particles within
-    // a short window after the burst begins (before gravity attenuates them)
     let hasLeft = false, hasRight = false, hasUp = false, hasDown = false;
     let burstVxs = [], burstVys = [];
 
     for (let i = 0; i < 500; i++) {
         sim.tick();
 
-        // Track upward movement
         let sumY = 0, count = 0;
         for (let y = 0; y < H; y++) {
             for (let x = 0; x < W; x++) {
@@ -485,7 +451,6 @@ console.log('--- Star Burst Launch + Explosion Test ---');
             if (firstParticleTick === -1) firstParticleTick = i;
         }
 
-        // Capture particle velocities within 10 ticks of first emission
         if (firstParticleTick !== -1 && i - firstParticleTick < 10) {
             for (let j = 0; j < particles.count; j++) {
                 burstVxs.push(particles.vx[j]);
@@ -497,10 +462,6 @@ console.log('--- Star Burst Launch + Explosion Test ---');
     assert(maxDeltaY > 500, `Star Burst rose significantly (deltaY=${maxDeltaY.toFixed(1)})`);
     assert(particlesEmitted, 'Star Burst exploded and emitted sparkle particles');
 
-    // Compute mean velocity (= inherited shell velocity) and check
-    // that sparkles spread in all 4 directions relative to the shell.
-    // The shell may be falling at burst time, so absolute velocities
-    // can all be positive — relative spread is what matters.
     if (burstVxs.length > 0) {
         let meanVx = 0, meanVy = 0;
         for (let j = 0; j < burstVxs.length; j++) {
@@ -525,7 +486,6 @@ console.log('--- Star Burst Launch + Explosion Test ---');
     assert(hasUp, 'sparkles spread upward relative to shell');
     assert(hasDown, 'sparkles spread downward relative to shell');
 
-    // Verify shell cardboard is mostly destroyed after explosion
     let remainingCardboard = 0;
     for (let y = 0; y < H; y++) {
         for (let x = 0; x < W; x++) {
@@ -826,6 +786,145 @@ console.log('--- Delayed Fuse Detonation Test ---');
     assert(sim.hasRuptured, 'Delayed fuse shell ruptured');
 }
 
+// === Test Rocket Modest Altitude ===
+console.log('--- Test Rocket Modest Altitude ---');
+
+{
+    // Learning rocket should fly, but not go absurdly high.
+    const W = 100, H = 2500;
+    const g = new Grid(W, H);
+    const wallT = 3;
+
+    const tubeBottomY = H - 5;
+    for (let x = 0; x < W; x++) {
+        for (let dy = 0; dy < wallT; dy++) g.setMaterial(x, tubeBottomY - dy, MAT.LAUNCHER);
+    }
+    const groundTopY = tubeBottomY - wallT + 1;
+
+    const buildGrid = new Grid(250, 250);
+    loadTestRocket(buildGrid);
+
+    let bMinX = 250, bMaxX = 0, bMinY = 250, bMaxY = 0;
+    for (let y = 0; y < 250; y++) for (let x = 0; x < 250; x++) {
+        if (buildGrid.getMaterial(x, y) !== 0) {
+            bMinX = Math.min(bMinX, x); bMaxX = Math.max(bMaxX, x);
+            bMinY = Math.min(bMinY, y); bMaxY = Math.max(bMaxY, y);
+        }
+    }
+    const shellW = bMaxX - bMinX + 1, shellH = bMaxY - bMinY + 1;
+    const tubePad = 2, tubeInnerW = shellW + tubePad * 2, tubeOuterW = tubeInnerW + wallT * 2;
+    const tubeX = Math.floor((W - tubeOuterW) / 2);
+    for (let y = groundTopY - shellH - 10; y <= groundTopY; y++) {
+        for (let x = tubeX; x < tubeX + tubeOuterW; x++) {
+            if (x < tubeX + wallT || x >= tubeX + tubeOuterW - wallT) g.setMaterial(x, y, MAT.LAUNCHER);
+        }
+    }
+
+    const shellDstX = tubeX + wallT + tubePad;
+    let cbo = shellH - 1;
+    for (let dy = shellH - 1; dy >= 0; dy--) {
+        let found = false;
+        for (let dx = 0; dx < shellW; dx++) {
+            if (buildGrid.getMaterial(bMinX + dx, bMinY + dy) === MAT.CARDBOARD) { cbo = dy; found = true; break; }
+        }
+        if (found) break;
+    }
+    const shellDstY = groundTopY - 1 - cbo;
+    g.copyFrom(buildGrid, bMinX, bMinY, shellW, shellH, shellDstX, shellDstY, true);
+
+    for (let y = H - 1; y >= 0; y--) {
+        for (let x = 0; x < W; x++) {
+            if (g.getMaterial(x, y) === MAT.FUSE) { g.temperature[g.index(x, y)] = 10.0; y = -1; break; }
+        }
+    }
+
+    const particles = new ParticleSystem();
+    const sim = new Simulation(g, particles);
+    let peakH = 0;
+    for (let i = 0; i < 900; i++) {
+        sim.tick();
+        let highest = groundTopY;
+        for (const group of sim.rigidBodies.groups) {
+            for (const c of group.cells) if (c.y < highest) highest = c.y;
+        }
+        const h = Math.max(0, groundTopY - highest);
+        if (h > peakH) peakH = h;
+    }
+    assert(peakH > 80, `Test Rocket should fly (peakH=${peakH.toFixed(0)})`);
+    assert(peakH < 1500, `Test Rocket should stay modest altitude (peakH=${peakH.toFixed(0)})`);
+    assert(!sim.hasRuptured, 'Test Rocket should not rupture (no burst charge)');
+}
+
+// === Debris Persist After Detonation ===
+console.log('--- Debris Persist After Detonation ---');
+
+{
+    // Bomb should produce long-lived cardboard debris pieces (kind=1)
+    const W = 80, H = 400;
+    const g = new Grid(W, H);
+    const wallT = 3;
+    const tubeBottomY = H - 5;
+    for (let x = 0; x < W; x++) {
+        for (let dy = 0; dy < wallT; dy++) g.setMaterial(x, tubeBottomY - dy, MAT.LAUNCHER);
+    }
+    const groundTopY = tubeBottomY - wallT + 1;
+    const buildGrid = new Grid(250, 250);
+    loadBomb(buildGrid);
+    let bMinX = 250, bMaxX = 0, bMinY = 250, bMaxY = 0;
+    for (let y = 0; y < 250; y++) for (let x = 0; x < 250; x++) {
+        if (buildGrid.getMaterial(x, y) !== 0) {
+            bMinX = Math.min(bMinX, x); bMaxX = Math.max(bMaxX, x);
+            bMinY = Math.min(bMinY, y); bMaxY = Math.max(bMaxY, y);
+        }
+    }
+    const shellW = bMaxX - bMinX + 1, shellH = bMaxY - bMinY + 1;
+    const tubePad = 2, tubeInnerW = shellW + tubePad * 2, tubeOuterW = tubeInnerW + wallT * 2;
+    const tubeX = Math.floor((W - tubeOuterW) / 2);
+    for (let y = groundTopY - shellH - 10; y <= groundTopY; y++) {
+        for (let x = tubeX; x < tubeX + tubeOuterW; x++) {
+            if (x < tubeX + wallT || x >= tubeX + tubeOuterW - wallT) g.setMaterial(x, y, MAT.LAUNCHER);
+        }
+    }
+    const shellDstX = tubeX + wallT + tubePad;
+    let cbo = shellH - 1;
+    for (let dy = shellH - 1; dy >= 0; dy--) {
+        let found = false;
+        for (let dx = 0; dx < shellW; dx++) {
+            if (buildGrid.getMaterial(bMinX + dx, bMinY + dy) === MAT.CARDBOARD) { cbo = dy; found = true; break; }
+        }
+        if (found) break;
+    }
+    g.copyFrom(buildGrid, bMinX, bMinY, shellW, shellH, shellDstX, groundTopY - 1 - cbo, true);
+    for (let y = H - 1; y >= 0; y--) {
+        for (let x = 0; x < W; x++) {
+            if (g.getMaterial(x, y) === MAT.FUSE) { g.temperature[g.index(x, y)] = 10.0; y = -1; break; }
+        }
+    }
+
+    const particles = new ParticleSystem();
+    const sim = new Simulation(g, particles);
+    let debrisAtBurst = 0;
+    let burstTick = -1;
+    for (let i = 0; i < 120; i++) {
+        sim.tick();
+        if (sim.hasRuptured && burstTick === -1) {
+            burstTick = i;
+            for (let j = 0; j < particles.count; j++) if (particles.kind[j] === 1) debrisAtBurst++;
+        }
+    }
+    assert(sim.hasRuptured, 'Bomb ruptured for debris test');
+    // Near-center cardboard may disintegrate (no visual); mid-range still tears into debris
+    assert(sim.disintegratedCount > 0 || debrisAtBurst >= 10,
+        `Bomb should disintegrate and/or spawn debris (disintegrated=${sim.disintegratedCount}, debris=${debrisAtBurst})`);
+    assert(debrisAtBurst >= 5, `Bomb spawned some debris chunks (${debrisAtBurst})`);
+
+    // Advance well past old ember lifetime (~55) — debris should still be alive
+    for (let i = 0; i < 100; i++) sim.tick();
+    let debrisLater = 0;
+    for (let j = 0; j < particles.count; j++) if (particles.kind[j] === 1) debrisLater++;
+    assert(debrisLater >= 3, `Debris persists after 100 ticks (${debrisLater} remaining)`);
+}
+
 // === Drawing Tools Tests ===
 console.log('--- Drawing Tools Tests ---');
 
@@ -1047,6 +1146,292 @@ console.log('--- Drawing Tools Tests ---');
     const cells = computeCircleCells(g, cx, cy, radius, 1);
     assert(cells.length > 0, 'corner-to-corner circle produces cells');
 }
+
+
+// === Engine Physics: Sparkle vx persistence / Debris gravity / Impulse falloff ===
+console.log('--- Engine Physics (synthetic shells) ---');
+
+{
+    // Sparkle horizontal velocity persists longer (weak vx drag)
+    const ps = new ParticleSystem();
+    const v0 = 5.0;
+    ps.add(0, 0, v0, 0, 255, 0, 0, 500, 2, false, { kind: PARTICLE_SPARKLE });
+    assert(Math.abs(ps.dragX[0] - PARTICLE_DRAG_X) < 1e-5, 'sparkle uses PARTICLE_DRAG_X');
+    assert(Math.abs(ps.dragY[0] - PARTICLE_DRAG_Y) < 1e-5, 'sparkle uses PARTICLE_DRAG_Y');
+    assert(PARTICLE_DRAG_X > PARTICLE_DRAG_Y, 'horizontal drag weaker than vertical');
+
+    const N = 60;
+    for (let i = 0; i < N; i++) ps.update();
+    const remain = Math.abs(ps.vx[0]);
+    const expectedMin = v0 * Math.pow(PARTICLE_DRAG_X, N) * 0.98; // allow tiny float slack
+    // Old isotropic 0.98^60 ≈ 0.30*v0; new 0.995^60 ≈ 0.74*v0
+    assert(remain > v0 * 0.65, `sparkle vx persists over ${N} ticks (remain=${remain.toFixed(3)}, v0=${v0})`);
+    assert(remain >= expectedMin, `sparkle vx matches dragX^N (remain=${remain.toFixed(4)})`);
+    const oldDragRemain = v0 * Math.pow(0.98, N);
+    assert(remain > oldDragRemain * 1.5, `sparkle vx decays less than old isotropic drag (remain=${remain.toFixed(3)} vs old~${oldDragRemain.toFixed(3)})`);
+}
+
+{
+    // Debris gravity matches sparkle gravity (same fall rate)
+    assert(Math.abs(DEBRIS_GRAVITY - PARTICLE_GRAVITY) < 1e-12, 'DEBRIS_GRAVITY equals PARTICLE_GRAVITY');
+    assert(Math.abs(DEBRIS_DRAG_Y - PARTICLE_DRAG_Y) < 1e-12, 'DEBRIS_DRAG_Y equals PARTICLE_DRAG_Y');
+
+    const ps = new ParticleSystem();
+    ps.add(10, 0, 0, 0, 255, 0, 0, 500, 2, false, {
+        kind: PARTICLE_SPARKLE, gravity: PARTICLE_GRAVITY, dragX: PARTICLE_DRAG_X, dragY: PARTICLE_DRAG_Y,
+    });
+    ps.add(20, 0, 0, 0, 139, 105, 20, 500, 2, false, {
+        kind: PARTICLE_DEBRIS, gravity: DEBRIS_GRAVITY, dragX: DEBRIS_DRAG_X, dragY: DEBRIS_DRAG_Y,
+    });
+    for (let i = 0; i < 80; i++) ps.update();
+    // Find by kind (swap-remove may reorder)
+    let sy = null, dy = null, svy = null, dvy = null;
+    for (let j = 0; j < ps.count; j++) {
+        if (ps.kind[j] === PARTICLE_SPARKLE) { sy = ps.y[j]; svy = ps.vy[j]; }
+        if (ps.kind[j] === PARTICLE_DEBRIS) { dy = ps.y[j]; dvy = ps.vy[j]; }
+    }
+    assert(sy != null && dy != null, 'both sparkle and debris still alive');
+    assert(Math.abs(sy - dy) < 1e-6, `debris y matches sparkle y (sparkle=${sy}, debris=${dy})`);
+    assert(Math.abs(svy - dvy) < 1e-6, `debris vy matches sparkle vy (sparkle=${svy}, debris=${dvy})`);
+}
+
+{
+    // Synthetic sealed shell: high impulse near center disintegrates (no debris visual);
+    // far cardboard gets weaker eject speed than nearer tear debris.
+    // Build ONE connected cardboard body (walls + radial spokes) so all cells share a group.
+    const W = 70, H = 70;
+    const g = new Grid(W, H);
+    const cx = 35, cy = 35;
+
+    for (let x = 0; x < W; x++) g.setMaterial(x, H - 1, MAT.LAUNCHER);
+
+    const x0 = 8, x1 = 62, y0 = 8, y1 = 62;
+    // Outer walls (thickness 2)
+    for (let x = x0; x <= x1; x++) {
+        for (let t = 0; t < 2; t++) {
+            g.setMaterial(x, y0 + t, MAT.CARDBOARD);
+            g.setMaterial(x, y1 - t, MAT.CARDBOARD);
+        }
+    }
+    for (let y = y0; y <= y1; y++) {
+        for (let t = 0; t < 2; t++) {
+            g.setMaterial(x0 + t, y, MAT.CARDBOARD);
+            g.setMaterial(x1 - t, y, MAT.CARDBOARD);
+        }
+    }
+    // Radial spokes: connect outer wall through mid-ring to near-center baffles (one group)
+    const spokeDirs = [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]];
+    for (const [sx, sy] of spokeDirs) {
+        for (let r = 1; r <= 28; r++) {
+            const x = cx + Math.round(sx * r);
+            const y = cy + Math.round(sy * r);
+            if (g.inBounds(x, y)) g.setMaterial(x, y, MAT.CARDBOARD);
+        }
+    }
+    // Near-center baffles (should disintegrate under hard impulse)
+    for (let dx = -2; dx <= 2; dx++) {
+        for (let dy = -2; dy <= 2; dy++) {
+            if (dx === 0 && dy === 0) continue;
+            g.setMaterial(cx + dx, cy + dy, MAT.CARDBOARD);
+        }
+    }
+
+    // Enclosed gas + sparkles in pockets between spokes
+    for (let y = y0 + 3; y <= y1 - 3; y++) {
+        for (let x = x0 + 3; x <= x1 - 3; x++) {
+            if (g.isEmpty(x, y)) {
+                if ((x + y) % 7 === 0) g.setMaterial(x, y, MAT.SPARKLE_RED);
+                else if ((x + y) % 5 === 0) g.setMaterial(x, y, MAT.GAS);
+            }
+        }
+    }
+
+    const particles = new ParticleSystem();
+    const sim = new Simulation(g, particles);
+    sim.rigidBodies.updateRegion(0, H - 1);
+    assert(sim.rigidBodies.groups.length >= 1, 'synthetic shell has rigid group');
+
+    let group = sim.rigidBodies.groups[0];
+    for (const gr of sim.rigidBodies.groups) {
+        if (gr.cells.length > group.cells.length) group = gr;
+    }
+    // Ensure near-center cells are in the detonated group
+    const nearInGroup = group.cells.some(c => Math.hypot(c.x - cx, c.y - cy) < 4);
+    assert(nearInGroup, 'near-center cardboard is part of detonated group');
+
+    group.enclosedCells = sim.rigidBodies.findEnclosedCells(group);
+    group.pendingDetonation = true;
+    group.rupturePressure = 1.0; // hard detonation → near MAX_EJECT_IMPULSE
+    group.velX = 0;
+    group.velY = 0;
+
+    assert(g.getMaterial(cx + 1, cy) === MAT.CARDBOARD, 'near-center cardboard present before detonation');
+
+    sim.detonateGroups();
+
+    assert(sim.disintegratedCount > 0,
+        `high impulse near center disintegrates cardboard (count=${sim.disintegratedCount})`);
+    assert(g.getMaterial(cx + 1, cy) === MAT.EMPTY, 'near cardboard cell removed');
+    assert(g.getMaterial(cx, cy + 1) === MAT.EMPTY, 'near cardboard cell removed 2');
+
+    // Disintegrate = no debris visual near center
+    let nearDebrisVisual = 0;
+    for (let j = 0; j < particles.count; j++) {
+        if (particles.kind[j] !== PARTICLE_DEBRIS) continue;
+        const d = Math.hypot(particles.x[j] - cx, particles.y[j] - cy);
+        if (d < 4.5) nearDebrisVisual++;
+    }
+    assert(nearDebrisVisual === 0,
+        `disintegrated near-center produces no debris visual (found ${nearDebrisVisual})`);
+
+    // Far vs nearer tear debris eject speeds (spawn positions ≈ cell coords)
+    let midSpeeds = [], farSpeeds = [];
+    for (let j = 0; j < particles.count; j++) {
+        if (particles.kind[j] !== PARTICLE_DEBRIS) continue;
+        const d = Math.hypot(particles.x[j] - cx, particles.y[j] - cy);
+        const spd = Math.hypot(particles.vx[j], particles.vy[j]);
+        if (d >= 12 && d <= 18) midSpeeds.push(spd);
+        if (d >= 24 && d <= 36) farSpeeds.push(spd);
+    }
+    assert(midSpeeds.length > 0, `mid-distance debris spawned (${midSpeeds.length})`);
+    assert(farSpeeds.length > 0, `far-distance debris spawned (${farSpeeds.length})`);
+    const avg = arr => arr.reduce((a, b) => a + b, 0) / arr.length;
+    const midAvg = avg(midSpeeds);
+    const farAvg = avg(farSpeeds);
+    assert(farAvg < midAvg * 0.9,
+        `far cardboard weaker eject than near/mid (far=${farAvg.toFixed(2)} mid=${midAvg.toFixed(2)})`);
+
+    assert(DISINTEGRATE_IMPULSE > TEAR_IMPULSE, 'disintegrate threshold above tear threshold');
+    assert(CARDBOARD_IMPULSE_FALLOFF > 0, 'falloff distance positive');
+    const base = MAX_EJECT_IMPULSE * DEBRIS_IMPULSE_FACTOR;
+    const localAt = (dist) => base / (1 + (dist / CARDBOARD_IMPULSE_FALLOFF) ** 2);
+    assert(localAt(0) >= DISINTEGRATE_IMPULSE, 'center local impulse reaches disintegrate');
+    assert(localAt(16) < DISINTEGRATE_IMPULSE && localAt(16) >= TEAR_IMPULSE, 'mid distance is tear band');
+}
+
+
+
+// === Debris Ground Collision ===
+console.log('--- Debris Ground Collision ---');
+
+{
+    const ps = new ParticleSystem();
+    const groundY = 100;
+    ps.groundY = groundY;
+    // Debris falling from above ground with downward velocity
+    ps.add(50, 80, 2, 3, 139, 105, 20, 500, 3, false, {
+        kind: PARTICLE_DEBRIS, gravity: DEBRIS_GRAVITY, dragX: DEBRIS_DRAG_X, dragY: DEBRIS_DRAG_Y,
+    });
+    ps.add(55, 90, -1, 5, 139, 105, 20, 500, 3, false, {
+        kind: PARTICLE_DEBRIS, gravity: DEBRIS_GRAVITY, dragX: DEBRIS_DRAG_X, dragY: DEBRIS_DRAG_Y,
+    });
+    // Also a sparkle (same ground clamp)
+    ps.add(60, 70, 0, 4, 255, 60, 30, 500, 2, false, { kind: PARTICLE_SPARKLE });
+
+    for (let i = 0; i < 120; i++) ps.update();
+
+    let maxY = -Infinity;
+    let anyDebris = false;
+    for (let j = 0; j < ps.count; j++) {
+        if (ps.y[j] > maxY) maxY = ps.y[j];
+        if (ps.kind[j] === PARTICLE_DEBRIS) {
+            anyDebris = true;
+            assert(ps.y[j] <= groundY + 1e-4, `debris Y not below ground (y=${ps.y[j]}, ground=${groundY})`);
+            assert(ps.vy[j] <= 1e-4, `debris vy stopped on ground (vy=${ps.vy[j]})`);
+        }
+        if (ps.kind[j] === PARTICLE_SPARKLE) {
+            assert(ps.y[j] <= groundY + 1e-4, `sparkle Y not below ground (y=${ps.y[j]})`);
+        }
+    }
+    assert(anyDebris, 'debris still alive after ground collision');
+    assert(maxY <= groundY + 1e-4, `no particle below ground after 120 ticks (maxY=${maxY})`);
+}
+
+// === Filler Burns Fast ===
+console.log('--- Filler Burns Fast ---');
+
+{
+    const g = new Grid(20, 20);
+    // Floor + cardboard box so filler stays put as enclosed contents
+    for (let x = 0; x < 20; x++) g.setMaterial(x, 19, MAT.LAUNCHER);
+    for (let x = 5; x <= 15; x++) {
+        g.setMaterial(x, 8, MAT.CARDBOARD);
+        g.setMaterial(x, 16, MAT.CARDBOARD);
+    }
+    for (let y = 8; y <= 16; y++) {
+        g.setMaterial(5, y, MAT.CARDBOARD);
+        g.setMaterial(15, y, MAT.CARDBOARD);
+    }
+
+    // Patch of filler next to fire (inside the box)
+    for (let y = 10; y <= 14; y++) {
+        for (let x = 8; x <= 12; x++) {
+            g.setMaterial(x, y, MAT.FILLER);
+        }
+    }
+    g.setMaterial(7, 12, MAT.FIRE);
+    g.temperature[g.index(7, 12)] = 10;
+
+    const particles = new ParticleSystem();
+    const sim = new Simulation(g, particles);
+
+    let fillerGoneTick = -1;
+    for (let i = 0; i < 40; i++) {
+        sim.tick();
+        let left = 0;
+        for (let y = 0; y < 20; y++) for (let x = 0; x < 20; x++) {
+            if (g.getMaterial(x, y) === MAT.FILLER) left++;
+        }
+        if (left === 0 && fillerGoneTick === -1) fillerGoneTick = i;
+    }
+
+    assert(fillerGoneTick >= 0 && fillerGoneTick < 25,
+        `filler burns away quickly (gone at tick ${fillerGoneTick})`);
+
+    // No long-lived particles from filler alone
+    let debrisFromFiller = 0;
+    for (let j = 0; j < particles.count; j++) {
+        if (particles.kind[j] === PARTICLE_DEBRIS) debrisFromFiller++;
+    }
+    assert(debrisFromFiller === 0, 'filler produces no debris particles');
+
+    // Filler should not leave GAS (no thrust gas)
+    let gasLeft = 0;
+    for (let y = 0; y < 20; y++) for (let x = 0; x < 20; x++) {
+        if (g.getMaterial(x, y) === MAT.GAS) gasLeft++;
+    }
+    assert(gasLeft === 0, 'filler produces no gas cells');
+}
+
+// === Filler Counts as Enclosed Contents ===
+console.log('--- Filler Enclosed Pressure Volume ---');
+
+{
+    const g = new Grid(30, 30);
+    for (let x = 5; x <= 15; x++) {
+        g.setMaterial(x, 5, MAT.CARDBOARD);
+        g.setMaterial(x, 15, MAT.CARDBOARD);
+    }
+    for (let y = 5; y <= 15; y++) {
+        g.setMaterial(5, y, MAT.CARDBOARD);
+        g.setMaterial(15, y, MAT.CARDBOARD);
+    }
+    // Pack interior with filler (except one gas cell)
+    for (let y = 6; y <= 14; y++) {
+        for (let x = 6; x <= 14; x++) {
+            g.setMaterial(x, y, MAT.FILLER);
+        }
+    }
+    g.setMaterial(10, 10, MAT.GAS);
+
+    const rb = new RigidBodySystem(g);
+    rb.updateRegion(0, 29);
+    const enclosed = rb.findEnclosedCells(rb.groups[0]);
+    const fillerEnclosed = enclosed.filter(c => g.getMaterial(c.x, c.y) === MAT.FILLER);
+    assert(fillerEnclosed.length > 20, `filler cells count as enclosed (n=${fillerEnclosed.length})`);
+    assert(enclosed.some(c => g.getMaterial(c.x, c.y) === MAT.GAS), 'gas still enclosed with filler packing');
+}
+
 
 // === Results ===
 console.log('');

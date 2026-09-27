@@ -66,6 +66,29 @@ export function loadBottleRocket(grid) {
     }
 }
 
+// Point-in-polygon for a regular 5-pointed star (tip up).
+// outerR / innerR in cell units; returns true if (px,py) is inside the star silhouette.
+function pointInStar(px, py, cx, cy, outerR, innerR) {
+    const pts = [];
+    const n = 5;
+    for (let i = 0; i < n * 2; i++) {
+        const r = (i % 2 === 0) ? outerR : innerR;
+        // Tip up: start at -PI/2
+        const a = -Math.PI / 2 + (i * Math.PI) / n;
+        pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+    }
+    // Ray-cast winding
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const xi = pts[i][0], yi = pts[i][1];
+        const xj = pts[j][0], yj = pts[j][1];
+        const intersect = ((yi > py) !== (yj > py)) &&
+            (px < (xj - xi) * (py - yi) / ((yj - yi) || 1e-9) + xi);
+        if (intersect) inside = !inside;
+    }
+    return inside;
+}
+
 export function loadStarBurst(grid) {
     grid.clear();
 
@@ -103,6 +126,7 @@ export function loadStarBurst(grid) {
         }
     }
 
+    // Tube thrust charge (black powder) — unchanged
     const powderTopY = baseY - 18;
     for (let y = baseY - 1; y >= powderTopY; y--) {
         for (let x = cx - tubeHalfW; x <= cx + tubeHalfW - 1; x++) {
@@ -126,6 +150,7 @@ export function loadStarBurst(grid) {
         grid.setMaterial(cx, y, MAT.FUSE);
     }
 
+    // Burst charge at bulb center
     const burstR = 4;
     for (let dy = -burstR; dy <= burstR; dy++) {
         for (let dx = -burstR; dx <= burstR; dx++) {
@@ -135,13 +160,19 @@ export function loadStarBurst(grid) {
         }
     }
 
-    const sparkles = [MAT.SPARKLE_RED, MAT.SPARKLE_GOLD, MAT.SPARKLE_BLUE, MAT.SPARKLE_GREEN];
+    // Bulb packing: filler fills the chamber; red sparkles form a 5-pointed star
+    const starOuter = bulbR - 3;
+    const starInner = starOuter * 0.38;
     for (let y = bulbCenterY - bulbR + 1; y < tubeTopY; y++) {
         for (let x = cx - bulbR + 1; x <= cx + bulbR - 1; x++) {
             const dx = x - cx;
             const ddy = y - bulbCenterY;
-            if (dx * dx + ddy * ddy < (bulbR - 1) * (bulbR - 1) && grid.isEmpty(x, y)) {
-                grid.setMaterial(x, y, sparkles[Math.floor(Math.random() * sparkles.length)]);
+            if (dx * dx + ddy * ddy >= (bulbR - 1) * (bulbR - 1)) continue;
+            if (!grid.isEmpty(x, y)) continue;
+            if (pointInStar(x + 0.5, y + 0.5, cx, bulbCenterY, starOuter, starInner)) {
+                grid.setMaterial(x, y, MAT.SPARKLE_RED);
+            } else {
+                grid.setMaterial(x, y, MAT.FILLER);
             }
         }
     }
@@ -152,38 +183,50 @@ export function loadStarBurst(grid) {
 }
 
 export function loadTestRocket(grid) {
+    // Modest learning rocket: thick enough to hold thrust, small powder charge.
+    // Old design was tiny + nearly full of powder → absurd altitude.
     grid.clear();
 
     const cx = Math.floor(BUILD_GRID_WIDTH / 2);
     const baseY = Math.floor(BUILD_GRID_HEIGHT * 0.85);
 
-    const shellW = 6;
-    const shellH = 10;
-    const shellX = cx - Math.floor(shellW / 2);
-    const shellTopY = baseY - shellH + 1;
-    const shellBottomY = baseY;
+    const wallT = 2;
+    const halfW = 5; // outer half-width → 10-wide shell
+    const tubeH = 16;
+    const topY = baseY - tubeH + 1;
 
-    for (let x = shellX; x < shellX + shellW; x++) {
-        grid.setMaterial(x, shellTopY, MAT.CARDBOARD);
-    }
-    for (let y = shellTopY; y <= shellBottomY; y++) {
-        grid.setMaterial(shellX, y, MAT.CARDBOARD);
-        grid.setMaterial(shellX + shellW - 1, y, MAT.CARDBOARD);
-    }
-    const nozzleMinX = shellX + 2;
-    const nozzleMaxX = shellX + 3;
-    for (let x = shellX; x < shellX + shellW; x++) {
-        if (x >= nozzleMinX && x <= nozzleMaxX) continue;
-        grid.setMaterial(x, shellBottomY, MAT.CARDBOARD);
+    // 2-cell-thick side walls
+    for (let y = topY; y <= baseY; y++) {
+        for (let t = 0; t < wallT; t++) {
+            grid.setMaterial(cx - halfW + t, y, MAT.CARDBOARD);
+            grid.setMaterial(cx + halfW - 1 - t, y, MAT.CARDBOARD);
+        }
     }
 
-    for (let y = shellTopY + 1; y <= shellBottomY - 2; y++) {
-        for (let x = shellX + 1; x < shellX + shellW - 1; x++) {
+    // Closed top (2 layers)
+    for (let x = cx - halfW; x < cx + halfW; x++) {
+        for (let t = 0; t < wallT; t++) {
+            grid.setMaterial(x, topY - t, MAT.CARDBOARD);
+        }
+    }
+
+    // Bottom with 2-cell nozzle gap
+    for (let x = cx - halfW; x < cx + halfW; x++) {
+        if (x === cx - 1 || x === cx) continue;
+        grid.setMaterial(x, baseY, MAT.CARDBOARD);
+    }
+
+    // Small thrust charge — only a few rows at the bottom (not a full fill)
+    for (let y = baseY - 3; y <= baseY - 1; y++) {
+        for (let x = cx - halfW + wallT; x < cx + halfW - wallT; x++) {
             grid.setMaterial(x, y, MAT.BLACK_POWDER);
         }
     }
 
-    grid.setMaterial(shellX + 2, shellBottomY - 1, MAT.FUSE);
+    // Fuse through nozzle into powder + short external stub
+    for (let y = baseY - 2; y <= baseY + 4; y++) {
+        grid.setMaterial(cx - 1, y, MAT.FUSE);
+    }
 }
 
 export function loadBomb(grid) {

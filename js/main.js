@@ -1,10 +1,11 @@
-import { BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT, LAUNCH_GRID_WIDTH, LAUNCH_GRID_HEIGHT, PRESIM_GRID_HEIGHT, PHASE_DESIGN, PHASE_LAUNCH, MAT, RIGID_BODY_GRAVITY, RUPTURE_EJECT_SPEED, PARTICLE_GRAVITY } from './constants.js';
+import { BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT, LAUNCH_GRID_WIDTH, LAUNCH_GRID_HEIGHT, PRESIM_GRID_HEIGHT, PHASE_DESIGN, PHASE_LAUNCH, MAT, RIGID_BODY_GRAVITY, MAX_EJECT_IMPULSE, PARTICLE_GRAVITY } from './constants.js';
 import { Grid } from './grid.js';
 import { Renderer } from './renderer.js';
 import { Camera } from './camera.js';
 import { ParticleSystem } from './particles.js';
 import { Simulation } from './simulation.js';
 import { UI } from './ui.js';
+import { loadStarBurst } from './prebuilts.js';
 
 class Game {
     constructor() {
@@ -21,8 +22,16 @@ class Game {
         this.particles = new ParticleSystem();
         this.simulation = null; // Created on launch
 
+        // Flight stats for live HUD (juice must not rewrite the sim clock)
+        this.flight = this._emptyFlight();
+
         // UI (must be created after canvas is set)
         this.ui = new UI(this);
+
+        // First-run hook: empty canvas → load Star Burst so the first 10s aren't blank
+        if (this._buildIsEmpty()) {
+            loadStarBurst(this.buildGrid);
+        }
 
         // Sizing
         this.resizeCanvas();
@@ -33,9 +42,34 @@ class Game {
         requestAnimationFrame((t) => this.loop(t));
     }
 
+    _emptyFlight() {
+        return {
+            peakHeight: 0,
+            peakParticles: 0,
+            currentHeight: 0,
+            currentSparkles: 0,
+            currentDebris: 0,
+            velocity: 0,
+            ruptured: false,
+            ruptureHeight: 0,
+            launchTick: 0,
+        };
+    }
+
+    _buildIsEmpty() {
+        const g = this.buildGrid;
+        for (let i = 0; i < g.size; i++) {
+            if (g.materialId[i] !== 0) return false;
+        }
+        return true;
+    }
+
     resizeCanvas() {
+        const toolbarH = document.getElementById('toolbar').offsetHeight;
+        const statsEl = document.getElementById('flight-stats');
+        const statsH = (statsEl && statsEl.classList.contains('visible')) ? statsEl.offsetHeight : 0;
         this.canvas.width = window.innerWidth;
-        this.canvas.height = window.innerHeight - document.getElementById('toolbar').offsetHeight;
+        this.canvas.height = window.innerHeight - toolbarH - statsH;
         if (this.camera && this.phase === PHASE_DESIGN) {
             this.camera.setDesignView(this.canvas.width, this.canvas.height);
         }
@@ -172,6 +206,7 @@ class Game {
 
         const { grid, groundY } = result;
         const particles = new ParticleSystem();
+        particles.groundY = groundY;
         const sim = new Simulation(grid, particles);
 
         let highestY = groundY;
@@ -207,7 +242,7 @@ class Game {
         }
 
         let heightAboveGround;
-        const particleSpread = RUPTURE_EJECT_SPEED * RUPTURE_EJECT_SPEED / (2 * PARTICLE_GRAVITY);
+        const particleSpread = MAX_EJECT_IMPULSE * MAX_EJECT_IMPULSE / (2 * PARTICLE_GRAVITY);
 
         if (burstTick !== -1) {
             // Burst observed — use actual tracked peak (includes particle positions)
@@ -236,7 +271,10 @@ class Game {
             : LAUNCH_GRID_HEIGHT;
 
         const result = this.buildLaunchWorld(launchHeight);
-        if (!result) return;
+        if (!result) {
+            this.ui.updatePhaseUI(PHASE_DESIGN);
+            return;
+        }
 
         this.launchGrid = result.grid;
         this.groundY = result.groundY;
@@ -244,7 +282,10 @@ class Game {
         // Switch phase
         this.phase = PHASE_LAUNCH;
         this.particles.clear();
+        this.particles.groundY = this.groundY;
         this.simulation = new Simulation(this.launchGrid, this.particles);
+        this.flight = this._emptyFlight();
+        this.ui.hideHud();
 
         // Set camera: fixed view if pre-sim succeeded, otherwise tracking view
         if (presim && presim.totalHeight > 100) {
@@ -256,6 +297,8 @@ class Game {
         }
 
         this.ui.updatePhaseUI(this.phase);
+        this.ui.showHud();
+        this.ui.updateHud(this.flight);
     }
 
     resetToDesign() {
@@ -263,18 +306,91 @@ class Game {
         this.launchGrid = null;
         this.simulation = null;
         this.particles.clear();
+        this.flight = this._emptyFlight();
+        this.ui.hideHud();
         this.camera.setDesignView(this.canvas.width, this.canvas.height);
         this.ui.updatePhaseUI(this.phase);
     }
 
+    // Launch again from design without clearing the build
+    relaunch() {
+        if (this.phase === PHASE_LAUNCH) {
+            this.resetToDesign();
+        }
+        // Small defer so UI settles, then launch
+        this.ui.launchBtn.textContent = 'Simulating';
+        this.ui.launchBtn.classList.add('simulating');
+        setTimeout(() => this.startLaunch(), 20);
+    }
+
+    _onBurst() {
+        const f = this.flight;
+        f.ruptured = true;
+        // Height at rupture
+        let highest = this.groundY;
+        if (this.simulation) {
+            for (const group of this.simulation.rigidBodies.groups) {
+                for (const cell of group.cells) {
+                    if (cell.y < highest) highest = cell.y;
+                }
+            }
+        }
+        for (let j = 0; j < this.particles.count; j++) {
+            if (this.particles.y[j] < highest) highest = Math.floor(this.particles.y[j]);
+        }
+        f.ruptureHeight = Math.max(0, this.groundY - highest);
+
+        // Juice: flash + shake (no audio, no sim under-tick / slow-mo)
+        this.renderer.setFlash(0.85, 255, 230, 180);
+        this.camera.addShake(18);
+    }
+
+    _updateFlightStats() {
+        const f = this.flight;
+        f.launchTick++;
+
+        let highest = this.groundY;
+        let maxUp = 0;
+        const groups = this.simulation.rigidBodies.groups;
+        for (const group of groups) {
+            const up = -(group.velY || 0);
+            if (up > maxUp) maxUp = up;
+            for (const cell of group.cells) {
+                if (cell.y < highest) highest = cell.y;
+            }
+        }
+
+        let sparkles = 0;
+        let debris = 0;
+        for (let j = 0; j < this.particles.count; j++) {
+            if (this.particles.y[j] < highest) highest = Math.floor(this.particles.y[j]);
+            if (this.particles.kind[j] === 1) debris++;
+            else sparkles++;
+        }
+
+        const height = Math.max(0, this.groundY - highest);
+        f.currentHeight = height;
+        f.currentSparkles = sparkles;
+        f.currentDebris = debris;
+        f.velocity = maxUp;
+        if (height > f.peakHeight) f.peakHeight = height;
+        if (sparkles > f.peakParticles) f.peakParticles = sparkles;
+
+        this.ui.updateHud(f);
+    }
+
     loop(time) {
-        const dt = time - this.lastTime;
         this.lastTime = time;
 
         try {
-            // Physics only in launch phase
+            // Physics only in launch phase — steady 1 tick per animation frame
             if (this.phase === PHASE_LAUNCH && this.simulation) {
                 this.simulation.tick();
+
+                if (this.simulation.burstJustHappened) {
+                    this._onBurst();
+                }
+                this._updateFlightStats();
 
                 // Camera tracks the highest rigid body group (unless fixed)
                 if (!this.camera.fixed) {
@@ -289,6 +405,8 @@ class Game {
                         this.camera.trackY(highestY);
                     }
                 }
+
+                this.camera.updateShake();
             }
 
             // Render
@@ -298,11 +416,20 @@ class Game {
             const groundY = this.phase === PHASE_DESIGN
                 ? Math.floor(grid.height * 0.88)
                 : (this.groundY || grid.height);
-            this.renderer.renderGrid(grid, viewport, groundY);
 
-            // Particles (sparkles) in launch mode
+            this.renderer.renderGrid(grid, viewport, groundY, {
+                isLaunch: this.phase === PHASE_LAUNCH,
+                time,
+                shakeX: this.camera.shakeX,
+                shakeY: this.camera.shakeY,
+            });
+
+            // Particles (sparkles + debris) in launch mode
             if (this.phase === PHASE_LAUNCH && this.particles.count > 0) {
-                this.renderer.renderParticles(this.particles, viewport);
+                this.renderer.renderParticles(this.particles, viewport, {
+                    shakeX: this.camera.shakeX,
+                    shakeY: this.camera.shakeY,
+                });
             }
 
             // Grid lines and design overlay

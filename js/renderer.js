@@ -1,5 +1,5 @@
 import { MATERIALS } from './materials.js';
-import { MAT, BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT } from './constants.js';
+import { MAT, BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT, PARTICLE_DEBRIS } from './constants.js';
 
 export class Renderer {
     constructor(canvas) {
@@ -9,27 +9,54 @@ export class Renderer {
         this.pixels = null;
         // Pre-generate star positions (fixed so they don't flicker)
         this.stars = [];
-        for (let i = 0; i < 200; i++) {
+        for (let i = 0; i < 280; i++) {
             this.stars.push({
                 x: Math.random(),
-                y: Math.random() * 0.85,
-                brightness: 0.3 + Math.random() * 0.7,
-                size: Math.random() < 0.1 ? 2 : 1,
+                y: Math.random() * 0.88,
+                brightness: 0.25 + Math.random() * 0.75,
+                size: Math.random() < 0.08 ? 2 : 1,
+                twinkle: Math.random() * Math.PI * 2,
+                twinkleSpeed: 0.5 + Math.random() * 1.5,
             });
         }
+        // Soft ground hills silhouette (normalized 0..1 across width)
+        this.hills = [];
+        for (let i = 0; i <= 24; i++) {
+            this.hills.push(0.55 + Math.sin(i * 0.7) * 0.18 + Math.sin(i * 1.9) * 0.08);
+        }
+        this.flashAlpha = 0;
+        this.flashColor = [255, 220, 160];
+        this.time = 0;
+        this.isLaunch = false;
+    }
+
+    setFlash(alpha, r = 255, g = 220, b = 160) {
+        this.flashAlpha = Math.max(this.flashAlpha, alpha);
+        this.flashColor = [r, g, b];
     }
 
     // Render the grid to the canvas with a given viewport
     // groundY is the grid Y coordinate where the ground starts (default: grid.height, i.e. bottom)
-    renderGrid(grid, viewport, groundY) {
+    // shakeX/shakeY are screen-pixel offsets
+    renderGrid(grid, viewport, groundY, options = {}) {
         const { x: vx, y: vy, width: vw, height: vh } = viewport;
         const canvasW = this.canvas.width;
         const canvasH = this.canvas.height;
         if (groundY === undefined) groundY = grid.height;
+        this.isLaunch = !!options.isLaunch;
+        this.time = options.time || this.time;
+        const shakeX = options.shakeX || 0;
+        const shakeY = options.shakeY || 0;
 
         // Calculate cell size in pixels
         const cellW = canvasW / vw;
         const cellH = canvasH / vh;
+
+        const ctx = this.ctx;
+        ctx.save();
+        if (shakeX || shakeY) {
+            ctx.translate(shakeX, shakeY);
+        }
 
         // For large zoom (cells > 1px), use fillRect
         // For small zoom (cells <= 1px), use ImageData
@@ -38,6 +65,95 @@ export class Renderer {
         } else {
             this.renderGridImageData(grid, vx, vy, vw, vh, canvasW, canvasH, groundY);
         }
+
+        ctx.restore();
+
+        // Flash overlay (screen space, ignores shake for punch)
+        if (this.flashAlpha > 0.01) {
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+            const [fr, fg, fb] = this.flashColor;
+            ctx.fillStyle = `rgba(${fr},${fg},${fb},${Math.min(1, this.flashAlpha)})`;
+            ctx.fillRect(0, 0, canvasW, canvasH);
+            ctx.restore();
+            this.flashAlpha *= 0.82;
+        } else {
+            this.flashAlpha = 0;
+        }
+    }
+
+    drawNightSky(ctx, canvasW, canvasH, grassLine) {
+        const skyH = Math.max(0, Math.min(grassLine, canvasH));
+        if (skyH <= 0) return;
+
+        // Vertical gradient: deep indigo → near-black → soft horizon glow
+        const grad = ctx.createLinearGradient(0, 0, 0, skyH);
+        if (this.isLaunch) {
+            grad.addColorStop(0, '#02010a');
+            grad.addColorStop(0.45, '#07071a');
+            grad.addColorStop(0.78, '#0c1028');
+            grad.addColorStop(1, '#1a1430');
+        } else {
+            grad.addColorStop(0, '#080812');
+            grad.addColorStop(0.7, '#0b0b1a');
+            grad.addColorStop(1, '#12101e');
+        }
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, canvasW, skyH);
+
+        // Subtle horizon glow
+        if (this.isLaunch && skyH > 40) {
+            const hg = ctx.createLinearGradient(0, skyH - 60, 0, skyH);
+            hg.addColorStop(0, 'rgba(40, 30, 70, 0)');
+            hg.addColorStop(1, 'rgba(60, 40, 90, 0.35)');
+            ctx.fillStyle = hg;
+            ctx.fillRect(0, skyH - 60, canvasW, 60);
+        }
+
+        // Stars with gentle twinkle
+        for (const star of this.stars) {
+            const sx = star.x * canvasW;
+            const sy = star.y * skyH;
+            if (sy >= skyH) continue;
+            const tw = 0.65 + 0.35 * Math.sin(this.time * 0.002 * star.twinkleSpeed + star.twinkle);
+            const alpha = star.brightness * tw * (this.isLaunch ? 1 : 0.7);
+            ctx.fillStyle = `rgba(255, 255, 240, ${alpha})`;
+            ctx.fillRect(sx, sy, star.size, star.size);
+            if (star.size > 1 && alpha > 0.6) {
+                ctx.fillStyle = `rgba(200, 210, 255, ${alpha * 0.35})`;
+                ctx.fillRect(sx - 1, sy, star.size + 2, 1);
+            }
+        }
+    }
+
+    drawGround(ctx, canvasW, canvasH, grassLine) {
+        if (grassLine >= canvasH) return;
+
+        // Dark ground fill
+        ctx.fillStyle = '#0d160a';
+        ctx.fillRect(0, grassLine, canvasW, canvasH - grassLine);
+
+        // Hill silhouette just above the grass line
+        if (this.isLaunch) {
+            const hillH = Math.max(8, Math.min(36, canvasH * 0.04));
+            ctx.beginPath();
+            ctx.moveTo(0, grassLine + 2);
+            for (let i = 0; i <= 24; i++) {
+                const x = (i / 24) * canvasW;
+                const y = grassLine - this.hills[i] * hillH;
+                ctx.lineTo(x, y);
+            }
+            ctx.lineTo(canvasW, grassLine + 2);
+            ctx.closePath();
+            ctx.fillStyle = '#0a1208';
+            ctx.fill();
+        }
+
+        // Grass edge
+        ctx.fillStyle = '#1e3d16';
+        ctx.fillRect(0, grassLine, canvasW, Math.max(2, Math.floor(canvasH * 0.006)));
+        ctx.fillStyle = '#2a5a1e';
+        ctx.fillRect(0, grassLine, canvasW, 1);
     }
 
     renderGridRects(grid, vx, vy, vw, vh, cellW, cellH, groundY) {
@@ -48,27 +164,8 @@ export class Renderer {
         // Compute grass line in screen pixels from grid groundY
         const grassLine = Math.floor((groundY - vy) * cellH);
 
-        // Draw night sky
-        ctx.fillStyle = '#0b0b1a';
-        ctx.fillRect(0, 0, canvasW, Math.min(grassLine, canvasH));
-
-        // Stars
-        for (const star of this.stars) {
-            const sx = star.x * canvasW;
-            const sy = star.y * Math.min(grassLine, canvasH);
-            if (sy >= grassLine) continue;
-            const alpha = star.brightness;
-            ctx.fillStyle = `rgba(255, 255, 240, ${alpha})`;
-            ctx.fillRect(sx, sy, star.size, star.size);
-        }
-
-        // Grass (if visible)
-        if (grassLine < canvasH) {
-            ctx.fillStyle = '#1a3a12';
-            ctx.fillRect(0, grassLine, canvasW, canvasH - grassLine);
-            ctx.fillStyle = '#2a5a1e';
-            ctx.fillRect(0, grassLine, canvasW, Math.max(2, Math.floor(canvasH * 0.008)));
-        }
+        this.drawNightSky(ctx, canvasW, canvasH, grassLine);
+        this.drawGround(ctx, canvasW, canvasH, grassLine);
 
         // Draw grid cells
         for (let y = vy; y < vy + vh && y < grid.height; y++) {
@@ -119,16 +216,20 @@ export class Renderer {
         const scaleY = canvasH / vh;
         const grassPixelY = Math.floor((groundY - vy) * scaleY);
 
-        // Fill background: night sky + grass
+        // Fill background with approximate night sky gradient + grass
         for (let py = 0; py < canvasH; py++) {
             const rowStart = py * canvasW * 4;
             let r, g, b;
             if (py < grassPixelY) {
-                r = 11; g = 11; b = 26;
-            } else if (py === grassPixelY) {
+                const t = grassPixelY > 0 ? py / grassPixelY : 0;
+                // Deep indigo → horizon purple
+                r = Math.floor(2 + t * 22);
+                g = Math.floor(1 + t * 14);
+                b = Math.floor(10 + t * 28);
+            } else if (py <= grassPixelY + 1) {
                 r = 42; g = 90; b = 30;
             } else {
-                r = 26; g = 58; b = 18;
+                r = 13; g = 22; b = 10;
             }
             for (let px = 0; px < canvasW; px++) {
                 const idx = rowStart + px * 4;
@@ -144,7 +245,8 @@ export class Renderer {
             const sx = Math.floor(star.x * canvasW);
             const sy = Math.floor(star.y * Math.min(grassPixelY, canvasH));
             if (sy >= grassPixelY || sy < 0) continue;
-            const bright = Math.floor(star.brightness * 255);
+            const tw = 0.7 + 0.3 * Math.sin(this.time * 0.002 * star.twinkleSpeed + star.twinkle);
+            const bright = Math.floor(star.brightness * tw * 255);
             const idx = (sy * canvasW + sx) * 4;
             pixels[idx] = bright;
             pixels[idx + 1] = bright;
@@ -289,52 +391,108 @@ export class Renderer {
         }
     }
 
-    // Render free-flying particles (sparkles) with additive blending
-    renderParticles(particles, viewport) {
+    // Render free-flying particles (sparkles) with additive blending + trails
+    renderParticles(particles, viewport, options = {}) {
         if (particles.count === 0) return;
 
         const ctx = this.ctx;
         const canvasW = this.canvas.width;
         const canvasH = this.canvas.height;
         const { x: vx, y: vy, width: vw, height: vh } = viewport;
+        const shakeX = options.shakeX || 0;
+        const shakeY = options.shakeY || 0;
 
         const scaleX = canvasW / vw;
         const scaleY = canvasH / vh;
+        const sizeScale = Math.max(scaleX, scaleY);
 
-        // Save context state and set additive blending
         ctx.save();
+        if (shakeX || shakeY) ctx.translate(shakeX, shakeY);
+
+        // ---- Debris first: solid pixel chunks (no additive bloom) ----
+        ctx.globalCompositeOperation = 'source-over';
+        for (let i = 0; i < particles.count; i++) {
+            if (particles.kind[i] !== PARTICLE_DEBRIS) continue;
+            const px = (particles.x[i] - vx) * scaleX;
+            const py = (particles.y[i] - vy) * scaleY;
+            if (px < -40 || px > canvasW + 40 || py < -40 || py > canvasH + 40) continue;
+
+            const lifeRatio = particles.life[i] / particles.maxLife[i];
+            // Stay mostly opaque until late so torn cardboard reads as solid pieces
+            const alpha = lifeRatio > 0.2 ? 0.95 : Math.max(0.15, lifeRatio * 4);
+            const size = Math.max(1.5, particles.size[i] * sizeScale * 0.85);
+            const r = particles.r[i], g = particles.g[i], b = particles.b[i];
+
+            // Square-ish pixel chunk (cardboard shard)
+            const w = size * (0.9 + (i % 3) * 0.15);
+            const h = size * (0.7 + ((i + 1) % 3) * 0.2);
+            ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha})`;
+            ctx.fillRect(px - w / 2, py - h / 2, w, h);
+            // Darker edge for depth
+            ctx.fillStyle = `rgba(${Math.floor(r * 0.55)}, ${Math.floor(g * 0.55)}, ${Math.floor(b * 0.55)}, ${alpha * 0.7})`;
+            ctx.fillRect(px - w / 2, py + h / 2 - Math.max(1, h * 0.25), w, Math.max(1, h * 0.25));
+        }
+
+        // ---- Sparkles: additive glow ----
         ctx.globalCompositeOperation = 'lighter';
+        ctx.lineCap = 'round';
 
         for (let i = 0; i < particles.count; i++) {
+            if (particles.kind[i] === PARTICLE_DEBRIS) continue;
             const px = (particles.x[i] - vx) * scaleX;
             const py = (particles.y[i] - vy) * scaleY;
 
             // Skip if off screen
-            if (px < -10 || px > canvasW + 10 || py < -10 || py > canvasH + 10) continue;
+            if (px < -40 || px > canvasW + 40 || py < -40 || py > canvasH + 40) continue;
 
             const lifeRatio = particles.life[i] / particles.maxLife[i];
-            const alpha = Math.min(1, lifeRatio * 1.5);
+            const alpha = Math.min(1, lifeRatio * 1.6);
 
-            // Sparkles get brighter in the first 20% of their life, then fade
-            const brightness = lifeRatio > 0.8 ? (1 - lifeRatio) * 5 : 1;
+            // Sparkles get brighter early, then fade
+            const brightness = lifeRatio > 0.75 ? (1 - lifeRatio) * 4 + 0.6 : 1.15;
 
-            const r = Math.floor(particles.r[i] * brightness);
-            const g = Math.floor(particles.g[i] * brightness);
-            const b = Math.floor(particles.b[i] * brightness);
+            const r = Math.min(255, Math.floor(particles.r[i] * brightness));
+            const g = Math.min(255, Math.floor(particles.g[i] * brightness));
+            const b = Math.min(255, Math.floor(particles.b[i] * brightness));
 
-            const size = particles.size[i] * Math.max(scaleX, scaleY) * (0.5 + lifeRatio * 0.5);
+            const size = particles.size[i] * sizeScale * (0.55 + lifeRatio * 0.7);
+
+            // Short motion trail
+            if (particles.trail[i] && lifeRatio > 0.15) {
+                const ppx = (particles.px[i] - vx) * scaleX;
+                const ppy = (particles.py[i] - vy) * scaleY;
+                const dx = px - ppx;
+                const dy = py - ppy;
+                const dist = Math.hypot(dx, dy);
+                if (dist > 0.8) {
+                    ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${alpha * 0.45})`;
+                    ctx.lineWidth = Math.max(0.6, size * 0.55);
+                    ctx.beginPath();
+                    ctx.moveTo(ppx, ppy);
+                    ctx.lineTo(px, py);
+                    ctx.stroke();
+                }
+            }
+
+            // Soft bloom halo
+            if (size > 1.2 && lifeRatio > 0.2) {
+                ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha * 0.22})`;
+                ctx.beginPath();
+                ctx.arc(px, py, size * 2.2, 0, Math.PI * 2);
+                ctx.fill();
+            }
 
             ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha})`;
             ctx.beginPath();
-            ctx.arc(px, py, Math.max(0.5, size), 0, Math.PI * 2);
+            ctx.arc(px, py, Math.max(0.6, size), 0, Math.PI * 2);
             ctx.fill();
 
-            // Add a bright white core for extra sparkle
-            if (lifeRatio > 0.3 && size > 1) {
-                const coreAlpha = alpha * 0.6;
-                ctx.fillStyle = `rgba(255, 255, 220, ${coreAlpha})`;
+            // Bright white core for extra sparkle
+            if (lifeRatio > 0.25 && size > 1) {
+                const coreAlpha = alpha * 0.7;
+                ctx.fillStyle = `rgba(255, 255, 230, ${coreAlpha})`;
                 ctx.beginPath();
-                ctx.arc(px, py, Math.max(0.3, size * 0.4), 0, Math.PI * 2);
+                ctx.arc(px, py, Math.max(0.35, size * 0.38), 0, Math.PI * 2);
                 ctx.fill();
             }
         }
