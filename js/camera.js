@@ -13,6 +13,8 @@ export class Camera {
         this.climbZoom = false;
         this._canvasW = 0;
         this._canvasH = 0;
+        this._zoomTargetH = 0;
+        this._zoomTargetY = 0;
         // Screen-space shake (pixels), decayed each frame
         this.shakeX = 0;
         this.shakeY = 0;
@@ -147,10 +149,13 @@ export class Camera {
         // Ground near bottom (~92% down the view)
         this.y = groundY - Math.floor(viewH * 0.92);
         this.targetY = this.y;
+        this._zoomTargetH = viewH;
+        this._zoomTargetY = this.y;
     }
 
     // Track shell + zoom out when it enters the top DYNAMIC_ZOOM_TOP_FRAC of the screen.
     // Does not alter physics — viewport only. highestY is world Y (smaller = higher).
+    // Height/Y ease toward targets so climb zoom is smooth (no per-frame jumps).
     updateClimbZoom(highestY, canvasW, canvasH) {
         if (!this.climbZoom) return;
         if (canvasW > 0) this._canvasW = canvasW;
@@ -159,27 +164,33 @@ export class Camera {
         const aspect = this._canvasW / Math.max(1, this._canvasH);
         const top = this.y;
         const fracFromTop = (highestY - top) / Math.max(1, this.height);
+        const groundMargin = 0.06;
 
-        // Zoom out while shell is in the top band (~80% of the way up the screen)
-        if (fracFromTop < DYNAMIC_ZOOM_TOP_FRAC && this.height < DYNAMIC_ZOOM_MAX_VIEW) {
-            // Grow view so shell sits near the trigger band; keep ground in frame
+        // Desired wider view while shell is in the top band (~80% up the screen)
+        if (fracFromTop < DYNAMIC_ZOOM_TOP_FRAC && this._zoomTargetH < DYNAMIC_ZOOM_MAX_VIEW) {
             const desiredShellFrac = DYNAMIC_ZOOM_TOP_FRAC + 0.08; // nudge below trigger
-            const groundMargin = 0.06;
-            // height such that: shell at desiredShellFrac, ground near bottom
             const spanShellToGround = this.groundY - highestY;
-            let newH = Math.ceil(spanShellToGround / Math.max(0.15, (1 - groundMargin - desiredShellFrac)));
-            newH = Math.max(this.height + 8, newH); // always grow a bit when triggered
-            newH = Math.min(DYNAMIC_ZOOM_MAX_VIEW, newH);
-            const newW = Math.ceil(newH * aspect);
-            this.height = newH;
-            this.width = newW;
-            this.x = Math.floor((LAUNCH_GRID_WIDTH - newW) / 2);
-            // Place ground near bottom
-            this.y = this.groundY - Math.floor(newH * (1 - groundMargin));
-            this.targetY = this.y;
+            let wantH = Math.ceil(spanShellToGround / Math.max(0.15, (1 - groundMargin - desiredShellFrac)));
+            wantH = Math.max(this._zoomTargetH, wantH); // never shrink target during climb
+            wantH = Math.min(DYNAMIC_ZOOM_MAX_VIEW, wantH);
+            this._zoomTargetH = wantH;
         }
 
-        // Also track upward within the (possibly expanded) view — shell in upper third
+        // Ease height toward target (cap step so zoom never jerks)
+        if (this._zoomTargetH > this.height + 0.5) {
+            const lerp = 0.1;
+            const maxStep = Math.max(4, this.height * 0.035); // ~3.5%/frame
+            const step = Math.min(maxStep, (this._zoomTargetH - this.height) * lerp);
+            const newH = this.height + step;
+            this.height = newH;
+            this.width = Math.ceil(newH * aspect);
+            this.x = Math.floor((LAUNCH_GRID_WIDTH - this.width) / 2);
+            // Keep ground near bottom as we widen (eased via targetY below)
+            const groundAnchoredY = this.groundY - Math.floor(newH * (1 - groundMargin));
+            if (groundAnchoredY < this.targetY) this.targetY = groundAnchoredY;
+        }
+
+        // Track upward within the (possibly expanded) view — shell in upper third
         const desiredY = highestY - Math.floor(this.height * 0.35);
         if (desiredY < this.targetY) {
             this.targetY = desiredY;
@@ -187,7 +198,7 @@ export class Camera {
         // Don't scroll below showing the ground
         const maxY = this.groundY - Math.floor(this.height * 0.92);
         if (this.targetY > maxY) this.targetY = maxY;
-        this.y += (this.targetY - this.y) * 0.1;
+        this.y += (this.targetY - this.y) * 0.12;
     }
 
     getViewport() {

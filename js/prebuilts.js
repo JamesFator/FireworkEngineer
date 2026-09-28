@@ -4,6 +4,7 @@ export const PREBUILTS = [
     { name: 'Bottle Rocket', fn: loadBottleRocket },
     { name: 'Star Burst', fn: loadStarBurst },
     { name: 'Staged Shells', fn: loadStagedShells },
+    { name: 'The Triforce', fn: loadTriforce },
     { name: 'Delayed Fuse', fn: loadDelayedFuse },
     { name: 'Bomb', fn: loadBomb },
     { name: 'Test Rocket', fn: loadTestRocket },
@@ -450,12 +451,16 @@ export function loadStagedShells(grid) {
         placePod(pod.x, pod.y, pod.mat, dx, dy);
     }
 
-    // Main fuse: external wick + up through booster into central burst.
-    // Single-cell through the barrier — do not open a wide vent channel.
+    // Main fuse: external wick + up booster; resume above sealed barrier into burst.
+    // Do not overwrite barrier cardboard — a fuse hole vents payload gas out the
+    // nozzle (even 1 cell). Ignition crosses when the plug chars (Star Burst pattern).
     for (let y = baseY + 1; y <= baseY + 10; y++) {
         grid.setMaterial(cx, y, MAT.FUSE);
     }
-    for (let y = baseY; y >= burstCY; y--) {
+    for (let y = baseY; y >= tubeTopY + 1; y--) {
+        grid.setMaterial(cx, y, MAT.FUSE);
+    }
+    for (let y = tubeTopY - 1; y >= burstCY; y--) {
         grid.setMaterial(cx, y, MAT.FUSE);
     }
 
@@ -496,3 +501,168 @@ export function loadStagedShells(grid) {
     }
 }
 
+export function loadTriforce(grid) {
+    // Circular payload on a short booster; three nested balls (top blue, BL red,
+    // BR green) with inward fuse stubs around a central burst charge. Main fuse
+    // climbs the booster into the burst. Junction barrier stays cardboard (fuse
+    // does not pierce a vent hole) so payload gas cannot dump out the nozzle —
+    // outer shell bursts, flings pods, blast lights their stubs → secondary pops.
+    grid.clear();
+
+    const cx = Math.floor(BUILD_GRID_WIDTH / 2);
+    const baseY = 225;
+    const wallT = 2;
+
+    // Short booster under a round shell (matches reference silhouette)
+    const tubeHalfW = 9;
+    const tubeH = 18;
+    const tubeTopY = baseY - tubeH + 1;
+
+    const bulbR = 28;
+    const overlap = 8;
+    const bulbCenterY = tubeTopY - bulbR + overlap;
+    const shellTopY = bulbCenterY - bulbR - wallT;
+
+    // Cardboard silhouette: circular payload merging into short booster
+    for (let y = shellTopY; y <= baseY; y++) {
+        const dy = y - bulbCenterY;
+        const cir2 = bulbR * bulbR - dy * dy;
+        const cor2 = (bulbR + wallT) * (bulbR + wallT) - dy * dy;
+        const circInner = cir2 > 0 ? Math.sqrt(cir2) : 0;
+        const circOuter = cor2 > 0 ? Math.sqrt(cor2) : 0;
+
+        const inTube = y >= tubeTopY;
+        const inner = Math.max(circInner, inTube ? tubeHalfW : 0);
+        const outer = Math.max(circOuter, inTube ? tubeHalfW + wallT : 0);
+        if (outer < 1) continue;
+
+        for (let x = cx - Math.ceil(outer); x <= cx + Math.ceil(outer); x++) {
+            const ddx = Math.abs(x - cx);
+            if (ddx >= inner - 0.5 && ddx <= outer + 0.5) {
+                if (y === baseY && Math.abs(x - cx) < 2) continue; // nozzle gap
+                grid.setMaterial(x, y, MAT.CARDBOARD);
+            }
+        }
+    }
+
+    // Junction barrier — sealed cardboard (Star Burst pattern). Fuse segments
+    // stop below / resume above so ignition crosses by burning the plug rather
+    // than leaving a permanent gas channel through the payload floor.
+    const barrierDy = tubeTopY - bulbCenterY;
+    const barrierCir2 = bulbR * bulbR - barrierDy * barrierDy;
+    const barrierInner = barrierCir2 > 0 ? Math.ceil(Math.sqrt(barrierCir2)) : tubeHalfW;
+    for (let x = cx - barrierInner; x <= cx + barrierInner; x++) {
+        grid.setMaterial(x, tubeTopY, MAT.CARDBOARD);
+    }
+
+    // Modest booster charge (short tube — enough lift, not a pad bomb)
+    const powderTopY = baseY - 12;
+    for (let y = baseY - 1; y >= powderTopY; y--) {
+        for (let x = cx - tubeHalfW; x <= cx + tubeHalfW - 1; x++) {
+            if (x === cx) continue;
+            if (grid.isEmpty(x, y)) grid.setMaterial(x, y, MAT.BLACK_POWDER);
+        }
+    }
+
+    // Central burst charge (compact — pressure + sparkle seeds can rupture outer)
+    const burstCX = cx;
+    const burstCY = bulbCenterY;
+    const burstR = 6;
+    for (let dy = -burstR; dy <= burstR; dy++) {
+        for (let dx = -burstR; dx <= burstR; dx++) {
+            if (dx * dx + dy * dy <= burstR * burstR) {
+                grid.setMaterial(burstCX + dx, burstCY + dy, MAT.BLACK_POWDER);
+            }
+        }
+    }
+
+    // Three sealed pods in a triangle: top blue, bottom-left red, bottom-right green
+    function placePod(pcx, pcy, sparkleMat, dirX, dirY) {
+        const outerR = 6;
+        const innerR = 3;
+        for (let dy = -outerR; dy <= outerR; dy++) {
+            for (let dx = -outerR; dx <= outerR; dx++) {
+                const r2 = dx * dx + dy * dy;
+                if (r2 > outerR * outerR || r2 < innerR * innerR) continue;
+                grid.setMaterial(pcx + dx, pcy + dy, MAT.CARDBOARD);
+            }
+        }
+        // Small powder pocket inside pod
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (dx * dx + dy * dy <= 2) {
+                    grid.setMaterial(pcx + dx, pcy + dy, MAT.BLACK_POWDER);
+                }
+            }
+        }
+        for (let dy = -innerR + 1; dy <= innerR - 1; dy++) {
+            for (let dx = -innerR + 1; dx <= innerR - 1; dx++) {
+                if (dx * dx + dy * dy >= innerR * innerR) continue;
+                const x = pcx + dx, y = pcy + dy;
+                if (grid.isEmpty(x, y)) grid.setMaterial(x, y, sparkleMat);
+            }
+        }
+        // Inward fuse stub (sealed — outer blast heats it; not wired to main fuse)
+        grid.setMaterial(pcx + dirX, pcy + dirY, MAT.FUSE);
+        for (let s = 1; s <= 3; s++) {
+            const fx = pcx + dirX * (outerR + s);
+            const fy = pcy + dirY * (outerR + s);
+            if (grid.inBounds(fx, fy) && grid.isEmpty(fx, fy)) {
+                grid.setMaterial(fx, fy, MAT.FUSE);
+            }
+        }
+    }
+
+    // Clearance: keep pods inside bulb, clear of central burst and barrier
+    const podR = 15;
+    const pods = [
+        { x: cx, y: burstCY - podR, mat: MAT.SPARKLE_BLUE },           // top
+        { x: cx - Math.round(podR * 0.9), y: burstCY + Math.round(podR * 0.55), mat: MAT.SPARKLE_RED },
+        { x: cx + Math.round(podR * 0.9), y: burstCY + Math.round(podR * 0.55), mat: MAT.SPARKLE_GREEN },
+    ];
+    for (const pod of pods) {
+        const dx = Math.sign(burstCX - pod.x) || 0;
+        const dy = Math.sign(burstCY - pod.y) || 1;
+        // Prefer pure inward cardinal/diagonal toward burst center
+        const dirX = dx === 0 && dy === 0 ? 0 : dx;
+        const dirY = dy === 0 && dx === 0 ? 1 : dy;
+        placePod(pod.x, pod.y, pod.mat, dirX || (pod.x < cx ? 1 : -1), dirY || 1);
+    }
+
+    // Main fuse: external wick + up booster to just below barrier
+    for (let y = baseY + 1; y <= baseY + 8; y++) {
+        grid.setMaterial(cx, y, MAT.FUSE);
+    }
+    for (let y = baseY; y >= tubeTopY + 1; y--) {
+        grid.setMaterial(cx, y, MAT.FUSE);
+    }
+    // Payload fuse: resumes above barrier into central burst (ignition crosses
+    // the cardboard plug when it chars — no open vent channel).
+    for (let y = tubeTopY - 1; y >= burstCY; y--) {
+        grid.setMaterial(cx, y, MAT.FUSE);
+    }
+
+    // Sparkle seeds on burst rim so burning powder reliably flags outer detonation
+    const seedColors = [MAT.SPARKLE_GOLD, MAT.SPARKLE_RED, MAT.SPARKLE_BLUE, MAT.SPARKLE_GREEN];
+    for (let a = 0; a < 12; a++) {
+        const ang = (a / 12) * Math.PI * 2;
+        const sx = burstCX + Math.round(Math.cos(ang) * burstR);
+        const sy = burstCY + Math.round(Math.sin(ang) * burstR);
+        if (sx === burstCX && sy === burstCY) continue;
+        if (!grid.inBounds(sx, sy)) continue;
+        const m = grid.getMaterial(sx, sy);
+        if (m === MAT.EMPTY || m === MAT.BLACK_POWDER || m === MAT.FILLER) {
+            grid.setMaterial(sx, sy, seedColors[a % seedColors.length]);
+        }
+    }
+
+    // Light filler pack in remaining bulb (keeps pods nested, volume modest)
+    for (let y = bulbCenterY - bulbR + 1; y < tubeTopY; y++) {
+        for (let x = cx - bulbR + 1; x <= cx + bulbR - 1; x++) {
+            const dx = x - cx;
+            const ddy = y - bulbCenterY;
+            if (dx * dx + ddy * ddy >= (bulbR - 1) * (bulbR - 1)) continue;
+            if (grid.isEmpty(x, y)) grid.setMaterial(x, y, MAT.FILLER);
+        }
+    }
+}

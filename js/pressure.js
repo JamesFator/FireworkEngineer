@@ -33,9 +33,15 @@ export class PressureSystem {
     }
 
     splitEnclosedRegions(enclosed) {
-        const w = this.grid.width;
+        const grid = this.grid;
+        const w = grid.width;
+        // Fuse is a solid plug: it rides with the shell (stays in enclosed for
+        // movement) but does NOT conduct gas. A main fuse through the junction
+        // barrier must not vent the payload chamber out the booster nozzle —
+        // that was why thick staged shells climbed then never pressure-burst.
         const cellSet = new Set();
         for (const cell of enclosed) {
+            if (grid.getMaterial(cell.x, cell.y) === MAT.FUSE) continue;
             cellSet.add(cell.y * w + cell.x);
         }
 
@@ -44,7 +50,7 @@ export class PressureSystem {
 
         for (const cell of enclosed) {
             const key = cell.y * w + cell.x;
-            if (visited.has(key)) continue;
+            if (!cellSet.has(key) || visited.has(key)) continue;
 
             const region = [];
             const queue = [cell];

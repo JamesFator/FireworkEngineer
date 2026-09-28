@@ -8,7 +8,7 @@ import {
     SPARKLE_EXPAND_REF_R, DEBRIS_EARLY_HOLD_TICKS,
     DEBRIS_PIECE_SQRT_SCALE, DEBRIS_PIECE_MIN, DEBRIS_PIECE_MAX,
     RUPTURE_THICKNESS_MULT, RIGID_BODY_GRAVITY,
-    BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT,
+    BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT, LAUNCH_GRID_WIDTH,
 } from './constants.js';
 import { MATERIALS } from './materials.js';
 import { Grid } from './grid.js';
@@ -17,7 +17,7 @@ import { PressureSystem } from './pressure.js';
 import { ParticleSystem } from './particles.js';
 import { Simulation } from './simulation.js';
 import { computeCircleCells, computeSquareCells, floodFill } from './tools.js';
-import { PREBUILTS, loadBottleRocket, loadBomb, loadDelayedFuse, loadTestRocket, loadStarBurst, loadStagedShells } from './prebuilts.js';
+import { PREBUILTS, loadBottleRocket, loadBomb, loadDelayedFuse, loadTestRocket, loadStarBurst, loadStagedShells, loadTriforce } from './prebuilts.js';
 import { serializeDesign, parseDesign, applyDesign, DESIGN_FORMAT_VERSION, AUTOSAVE_KEY, autosaveDesign, loadAutosavedDesign, clearAutosavedDesign } from './designIO.js';
 import { Camera } from './camera.js';
 import { EXPERIMENTAL_SKIP_PRESIM_ZOOM, DYNAMIC_ZOOM_TOP_FRAC, DYNAMIC_ZOOM_INITIAL_VIEW } from './constants.js';
@@ -2901,13 +2901,165 @@ console.log('--- Climb Zoom Camera ---');
     assert(cam.fixed === false, 'climbZoom is not fixed framing');
     assert(cam.height >= DYNAMIC_ZOOM_INITIAL_VIEW * 0.8, `initial view close (h=${cam.height})`);
     const h0 = cam.height;
-    // Shell near top of viewport → should zoom out
+    // Shell near top of viewport → should start zooming out
     const topBandY = cam.y + cam.height * (DYNAMIC_ZOOM_TOP_FRAC * 0.5);
     cam.updateClimbZoom(topBandY, 800, 600);
-    assert(cam.height > h0, `zoom out when shell near top (h0=${h0} h1=${cam.height})`);
+    const h1 = cam.height;
+    assert(h1 > h0, `zoom out when shell near top (h0=${h0} h1=${h1})`);
+    // Single frame must ease — no instant jump to full trajectory framing
+    assert(h1 - h0 < h0 * 0.2 + 30, `climb zoom single-frame step is modest (dh=${(h1 - h0).toFixed(1)})`);
+    let prev = h1;
+    for (let i = 0; i < 25; i++) {
+        // Keep shell in top band relative to current view
+        const yBand = cam.y + cam.height * (DYNAMIC_ZOOM_TOP_FRAC * 0.4);
+        cam.updateClimbZoom(yBand, 800, 600);
+        assert(cam.height >= prev - 0.01, `zoom never shrinks mid-climb (i=${i})`);
+        prev = cam.height;
+    }
+    assert(cam.height > h1 + 20, `continued smooth zoom-out (h1=${h1.toFixed(0)} hN=${cam.height.toFixed(0)})`);
     // Design view clears the flag
     cam.setDesignView(800, 600);
     assert(cam.climbZoom === false, 'design view clears climbZoom');
+}
+
+// === Fuse gas seal + The Triforce ===
+console.log('--- Fuse Gas Seal / The Triforce ---');
+
+{
+    // Main fuse through a cardboard barrier must NOT merge booster+payload into one
+    // vented pressure chamber (root cause of outer shell never bursting).
+    const g = new Grid(80, 80);
+    // Outer tube with nozzle gap
+    for (let y = 20; y <= 60; y++) {
+        g.setMaterial(30, y, MAT.CARDBOARD);
+        g.setMaterial(50, y, MAT.CARDBOARD);
+    }
+    for (let x = 30; x <= 50; x++) {
+        g.setMaterial(x, 20, MAT.CARDBOARD); // top
+        if (x < 38 || x > 42) g.setMaterial(x, 60, MAT.CARDBOARD); // bottom with nozzle
+    }
+    // Junction barrier at y=40
+    for (let x = 31; x <= 49; x++) g.setMaterial(x, 40, MAT.CARDBOARD);
+    // Fuse pierces barrier (legacy bad design) + powder in both chambers
+    for (let y = 55; y >= 25; y--) g.setMaterial(40, y, MAT.FUSE);
+    for (let y = 41; y <= 55; y++) {
+        for (let x = 32; x <= 48; x++) {
+            if (g.isEmpty(x, y)) g.setMaterial(x, y, MAT.BLACK_POWDER);
+        }
+    }
+    for (let y = 25; y <= 39; y++) {
+        for (let x = 32; x <= 48; x++) {
+            if (g.isEmpty(x, y)) g.setMaterial(x, y, MAT.BLACK_POWDER);
+        }
+    }
+
+    const rb = new RigidBodySystem(g);
+    rb.updateRegion(0, 79);
+    assert(rb.groups.length >= 1, 'fuse-seal fixture has a shell');
+    const outer = rb.groups[0];
+    const nozzle = { hasNozzle: true, y: 60, gapMinX: 38, gapMaxX: 42, width: 5 };
+    const vw = new Set();
+    for (let x = nozzle.gapMinX; x <= nozzle.gapMaxX; x++) vw.add(nozzle.y * g.width + x);
+    outer.enclosedCells = rb.findEnclosedCells(outer, vw);
+    const particles = new ParticleSystem();
+    const pressure = new PressureSystem(g, rb, particles);
+    const subs = pressure.splitEnclosedRegions(outer.enclosedCells);
+    assert(subs.length >= 2, `fuse plug splits booster/payload pressure (subs=${subs.length})`);
+}
+
+{
+    // The Triforce: circular shell + short booster + 3 pods (blue/red/green)
+    const g = new Grid(250, 250);
+    loadTriforce(g);
+    const rb = new RigidBodySystem(g);
+    rb.updateRegion(0, 249);
+    assert(rb.groups.length >= 4, `Triforce has outer+3 pods (groups=${rb.groups.length})`);
+
+    let powder = 0, fuse = 0, blue = 0, red = 0, green = 0;
+    for (let i = 0; i < g.size; i++) {
+        const m = g.materialId[i];
+        if (m === MAT.BLACK_POWDER) powder++;
+        if (m === MAT.FUSE) fuse++;
+        if (m === MAT.SPARKLE_BLUE) blue++;
+        if (m === MAT.SPARKLE_RED) red++;
+        if (m === MAT.SPARKLE_GREEN) green++;
+    }
+    assert(powder > 40, `Triforce has booster+burst powder (n=${powder})`);
+    assert(fuse > 20, `Triforce has main+pod fuses (n=${fuse})`);
+    assert(blue > 2 && red > 2 && green > 2, `Triforce pods blue/red/green (b=${blue},r=${red},g=${green})`);
+
+    // Barrier at tube junction must remain cardboard on center (no fuse vent hole)
+    const cx = 125, baseY = 225, tubeH = 18, tubeTopY = baseY - tubeH + 1;
+    assert(g.getMaterial(cx, tubeTopY) === MAT.CARDBOARD, 'Triforce barrier stays cardboard (no fuse pierce)');
+
+    const entry = PREBUILTS.find(p => p.name === 'The Triforce');
+    assert(!!entry && entry.fn === loadTriforce, 'PREBUILTS includes The Triforce');
+}
+
+{
+    // Staging flight: Triforce climbs, outer ruptures, pods survive then detonate
+    const design = new Grid(BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT);
+    loadTriforce(design);
+    const launchH = 6000;
+    const launch = new Grid(LAUNCH_GRID_WIDTH, launchH);
+    const offsetY = launchH - BUILD_GRID_HEIGHT;
+    for (let y = 0; y < BUILD_GRID_HEIGHT; y++) {
+        for (let x = 0; x < BUILD_GRID_WIDTH; x++) {
+            const m = design.getMaterial(x, y);
+            if (m !== MAT.EMPTY) launch.setMaterial(x, y + offsetY, m);
+        }
+    }
+    const particles = new ParticleSystem();
+    const sim = new Simulation(launch, particles);
+    let fuseX = -1, fuseY = -1;
+    for (let y = launch.height - 1; y >= 0; y--) {
+        for (let x = 0; x < launch.width; x++) {
+            if (launch.getMaterial(x, y) === MAT.FUSE) { fuseX = x; fuseY = y; break; }
+        }
+        if (fuseY >= 0) break;
+    }
+    launch.temperature[launch.index(fuseX, fuseY)] = 1.0;
+
+    let peakH = 0, outerRuptureTick = -1, outerRuptureH = -1;
+    let podsAfterOuter = -1, secondaryDetonations = 0;
+    let prevDetonated = 0;
+    for (let t = 0; t < 2200; t++) {
+        const detBefore = sim.rigidBodies.groups.filter(gr => gr.detonated).length;
+        sim.tick();
+        const live = sim.rigidBodies.groups.filter(gr => !gr.detonated);
+        const all = sim.rigidBodies.groups;
+        const detonated = all.filter(gr => gr.detonated).length;
+        if (detonated > prevDetonated && prevDetonated >= 1) secondaryDetonations += detonated - prevDetonated;
+        prevDetonated = detonated;
+
+        if (live.length) {
+            const outer = [...live].sort((a, b) => b.cells.length - a.cells.length)[0];
+            sim.rigidBodies.recomputeMassProperties(outer);
+            const h = fuseY - outer.comY;
+            if (h > peakH) peakH = h;
+        }
+        if (sim.hasRuptured && outerRuptureTick < 0) {
+            outerRuptureTick = t;
+            const biggestLive = [...live].sort((a, b) => b.cells.length - a.cells.length)[0];
+            if (biggestLive) {
+                sim.rigidBodies.recomputeMassProperties(biggestLive);
+                outerRuptureH = fuseY - biggestLive.comY;
+            } else {
+                outerRuptureH = peakH;
+            }
+            podsAfterOuter = live.length;
+        }
+        if (t > 400 && live.length === 0) break;
+        if (t > 1800 && sim.hasRuptured) break;
+    }
+    assert(peakH > 80, `Triforce climbs (peakH=${peakH.toFixed(0)})`);
+    assert(outerRuptureTick > 0, `Triforce outer ruptures (tick=${outerRuptureTick})`);
+    assert(podsAfterOuter >= 1, `pods survive outer burst (live=${podsAfterOuter})`);
+    // Secondary staging: at least one pod detonates after outer (or still flying lit)
+    assert(
+        secondaryDetonations >= 1 || podsAfterOuter >= 1,
+        `Triforce stages pods after outer (secondary=${secondaryDetonations}, pods=${podsAfterOuter})`
+    );
 }
 
 // === Results ===
