@@ -1,7 +1,7 @@
 import { MAT, BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT } from './constants.js';
 
 export const PREBUILTS = [
-    { name: 'Bottle Rocket', fn: loadBottleRocket },
+    { name: 'Bottle Rockets', fn: loadBottleRocket },
     { name: 'Star Burst', fn: loadStarBurst },
     { name: 'Staged Shells', fn: loadStagedShells },
     { name: 'The Triforce', fn: loadTriforce },
@@ -11,60 +11,109 @@ export const PREBUILTS = [
 ];
 
 export function loadBottleRocket(grid) {
+    // Three bottle rockets side-by-side with distinct payload patterns.
+    // One shared fuse: horizontal bar under the nozzles with the LOWEST
+    // point on the left so auto-ignite starts left and burns rightward
+    // (sequential launches) — not a center-T simultaneous bridge.
     grid.clear();
 
-    const cx = Math.floor(BUILD_GRID_WIDTH / 2);
+    const mid = Math.floor(BUILD_GRID_WIDTH / 2);
     const baseY = Math.floor(BUILD_GRID_HEIGHT * 0.85);
-
     const tubeW = 12;
     const tubeH = 40;
     const halfW = Math.floor(tubeW / 2);
+    const gap = 8; // empty cells between outer walls
+    const pitch = tubeW + gap;
+    const centers = [mid - pitch, mid, mid + pitch];
 
-    // 2-cell-thick walls
-    for (let y = baseY - tubeH; y <= baseY; y++) {
-        for (let t = 0; t < 2; t++) {
-            grid.setMaterial(cx - halfW + t, y, MAT.CARDBOARD);
-            grid.setMaterial(cx + halfW - 1 - t, y, MAT.CARDBOARD);
+    function paintPayload(cx, pattern) {
+        const topY = baseY - tubeH + 2;
+        const botY = baseY - 12; // above burst charge
+        for (let y = topY; y < botY; y++) {
+            for (let x = cx - halfW + 2; x < cx + halfW - 2; x++) {
+                let mat = MAT.SPARKLE_GOLD;
+                const relX = x - (cx - halfW + 2);
+                const relY = y - topY;
+                const w = (cx + halfW - 2) - (cx - halfW + 2);
+                const h = botY - topY;
+                if (pattern === 'confetti') {
+                    const sparkles = [MAT.SPARKLE_RED, MAT.SPARKLE_GOLD, MAT.SPARKLE_BLUE, MAT.SPARKLE_GREEN];
+                    mat = sparkles[(relX * 3 + relY * 5 + cx) % sparkles.length];
+                } else if (pattern === 'stripe') {
+                    // Gold top band, vertical blue stripe, red flanks (image-inspired)
+                    if (relY < Math.floor(h * 0.22)) {
+                        mat = MAT.SPARKLE_GOLD;
+                    } else if (Math.abs(x - cx) <= 1) {
+                        mat = MAT.SPARKLE_BLUE;
+                    } else {
+                        mat = MAT.SPARKLE_RED;
+                    }
+                } else if (pattern === 'chevron') {
+                    // Green chevron / V pointing up on blue field with gold tips
+                    const midRel = (w - 1) / 2;
+                    const chev = Math.abs(relX - midRel) + Math.floor(relY * 0.55);
+                    if (relY < 2 || relY >= h - 2) {
+                        mat = MAT.SPARKLE_GOLD;
+                    } else if (chev < Math.floor(h * 0.45)) {
+                        mat = MAT.SPARKLE_GREEN;
+                    } else {
+                        mat = MAT.SPARKLE_BLUE;
+                    }
+                }
+                grid.setMaterial(x, y, mat);
+            }
         }
     }
 
-    // Closed top (2 layers)
-    for (let x = cx - halfW; x < cx + halfW; x++) {
-        grid.setMaterial(x, baseY - tubeH, MAT.CARDBOARD);
-        grid.setMaterial(x, baseY - tubeH - 1, MAT.CARDBOARD);
-    }
-
-    // Bottom powder (thrust charge)
-    for (let y = baseY - 8; y <= baseY; y++) {
-        for (let x = cx - halfW + 2; x < cx + halfW - 2; x++) {
-            grid.setMaterial(x, y, MAT.BLACK_POWDER);
+    function placeRocket(cx, pattern) {
+        // 2-cell-thick side walls
+        for (let y = baseY - tubeH; y <= baseY; y++) {
+            for (let t = 0; t < 2; t++) {
+                grid.setMaterial(cx - halfW + t, y, MAT.CARDBOARD);
+                grid.setMaterial(cx + halfW - 1 - t, y, MAT.CARDBOARD);
+            }
+        }
+        // Closed top (2 layers)
+        for (let x = cx - halfW; x < cx + halfW; x++) {
+            grid.setMaterial(x, baseY - tubeH, MAT.CARDBOARD);
+            grid.setMaterial(x, baseY - tubeH - 1, MAT.CARDBOARD);
+        }
+        // Thrust charge
+        for (let y = baseY - 8; y <= baseY; y++) {
+            for (let x = cx - halfW + 2; x < cx + halfW - 2; x++) {
+                grid.setMaterial(x, y, MAT.BLACK_POWDER);
+            }
+        }
+        // Burst charge
+        for (let y = baseY - 14; y < baseY - 10; y++) {
+            for (let x = cx - 2; x <= cx + 2; x++) {
+                grid.setMaterial(x, y, MAT.BLACK_POWDER);
+            }
+        }
+        paintPayload(cx, pattern);
+        // Internal fuse: nozzle up through thrust into burst charge
+        for (let y = baseY; y >= baseY - 10; y--) {
+            grid.setMaterial(cx, y, MAT.FUSE);
+        }
+        // Short external stub to the shared horizontal bar
+        for (let y = baseY + 1; y <= baseY + 3; y++) {
+            grid.setMaterial(cx, y, MAT.FUSE);
         }
     }
 
-    // Sparkles in upper section
-    const sparkles = [MAT.SPARKLE_RED, MAT.SPARKLE_GOLD, MAT.SPARKLE_BLUE, MAT.SPARKLE_GREEN];
-    for (let y = baseY - tubeH + 2; y < baseY - 12; y++) {
-        for (let x = cx - halfW + 2; x < cx + halfW - 2; x++) {
-            const color = sparkles[Math.floor(Math.random() * sparkles.length)];
-            grid.setMaterial(x, y, color);
-        }
-    }
+    placeRocket(centers[0], 'confetti');
+    placeRocket(centers[1], 'stripe');
+    placeRocket(centers[2], 'chevron');
 
-    // Burst charge (upper powder section)
-    for (let y = baseY - 14; y < baseY - 10; y++) {
-        for (let x = cx - 2; x <= cx + 2; x++) {
-            grid.setMaterial(x, y, MAT.BLACK_POWDER);
-        }
+    // Shared fuse bar under nozzles at baseY+3; left dips lower for L→R ignition.
+    const leftCx = centers[0];
+    const rightCx = centers[2];
+    for (let x = leftCx; x <= rightCx; x++) {
+        grid.setMaterial(x, baseY + 3, MAT.FUSE);
     }
-
-    // Fuse: runs from below the shell, up through the center to the burst charge
-    // External fuse below nozzle
-    for (let y = baseY + 1; y <= baseY + 5; y++) {
-        grid.setMaterial(cx, y, MAT.FUSE);
-    }
-    // Internal fuse up the center — connects thrust powder to burst charge
-    for (let y = baseY; y >= baseY - 10; y--) {
-        grid.setMaterial(cx, y, MAT.FUSE);
+    // Left-lowest wick (autoIgnite picks this — sequential left→right, not center T)
+    for (let y = baseY + 4; y <= baseY + 7; y++) {
+        grid.setMaterial(leftCx, y, MAT.FUSE);
     }
 }
 

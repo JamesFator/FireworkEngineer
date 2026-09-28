@@ -29,6 +29,11 @@ export const HEAT_TRANSFER_RATE = 0.3;
 export const FUSE_BURN_SPEED = 0.06;
 export const FUSE_PROPAGATION_DELAY = 6;
 export const POWDER_BURN_SPEED = 0.15;
+// Subtle powder-burn exhaust sparks (engine-level trail). Sparse + short-lived.
+export const POWDER_SPARK_CHANCE = 0.12;   // per powder cell when it finishes burning
+export const POWDER_SPARK_LIFE_MIN = 5;
+export const POWDER_SPARK_LIFE_MAX = 14;
+export const POWDER_SPARK_SIZE = 1.1;
 export const GAS_PER_POWDER = 8;
 export const PRESSURE_FORCE_MULT = 200.0;
 // Kerbal-like rupture: limit = RUPTURE_THICKNESS_MULT * (wallMass / chamberVolume).
@@ -118,3 +123,4 @@ export const PHASE_LAUNCH = 'launch';
 // Particle kinds
 export const PARTICLE_SPARKLE = 0;
 export const PARTICLE_DEBRIS = 1;
+export const PARTICLE_POWDER_EMBER = 2; // subtle black-powder exhaust sparks

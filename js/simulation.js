@@ -1,4 +1,4 @@
-import { MAT, HEAT_TRANSFER_RATE, FUSE_BURN_SPEED, FUSE_PROPAGATION_DELAY, POWDER_BURN_SPEED, RIGID_BODY_GRAVITY, SOFT_IMPULSE, PRESSURE_IMPULSE_SCALE, MAX_EJECT_IMPULSE, DEBRIS_IMPULSE_FACTOR, DEBRIS_GRAVITY, DEBRIS_DRAG_X, DEBRIS_DRAG_Y, DEBRIS_LIFETIME_MIN, DEBRIS_LIFETIME_MAX, DEBRIS_EARLY_HOLD_TICKS, CARDBOARD_IMPULSE_FALLOFF, DISINTEGRATE_IMPULSE, DISINTEGRATE_SOFT_SCALE, DISINTEGRATE_BASE_CHANCE, SPARKLE_EXPAND_REF_R, PARTICLE_SPARKLE, PARTICLE_DEBRIS, DEBRIS_PIECE_SQRT_SCALE, DEBRIS_PIECE_MIN, DEBRIS_PIECE_MAX, NESTED_HEAT_RESIST, NESTED_CARDBOARD_BURN_LIFE, NESTED_BLAST_FUSE_DELAY } from './constants.js';
+import { MAT, HEAT_TRANSFER_RATE, FUSE_BURN_SPEED, FUSE_PROPAGATION_DELAY, POWDER_BURN_SPEED, POWDER_SPARK_CHANCE, POWDER_SPARK_LIFE_MIN, POWDER_SPARK_LIFE_MAX, POWDER_SPARK_SIZE, RIGID_BODY_GRAVITY, SOFT_IMPULSE, PRESSURE_IMPULSE_SCALE, MAX_EJECT_IMPULSE, DEBRIS_IMPULSE_FACTOR, DEBRIS_GRAVITY, DEBRIS_DRAG_X, DEBRIS_DRAG_Y, DEBRIS_LIFETIME_MIN, DEBRIS_LIFETIME_MAX, DEBRIS_EARLY_HOLD_TICKS, CARDBOARD_IMPULSE_FALLOFF, DISINTEGRATE_IMPULSE, DISINTEGRATE_SOFT_SCALE, DISINTEGRATE_BASE_CHANCE, SPARKLE_EXPAND_REF_R, PARTICLE_SPARKLE, PARTICLE_DEBRIS, PARTICLE_POWDER_EMBER, DEBRIS_PIECE_SQRT_SCALE, DEBRIS_PIECE_MIN, DEBRIS_PIECE_MAX, NESTED_HEAT_RESIST, NESTED_CARDBOARD_BURN_LIFE, NESTED_BLAST_FUSE_DELAY } from './constants.js';
 import { MATERIALS } from './materials.js';
 import { RigidBodySystem } from './rigidBody.js';
 import { PressureSystem } from './pressure.js';
@@ -383,10 +383,42 @@ export class Simulation {
         }
 
         if (grid.lifetime[i] > 8) {
+            // Sparse, short-lived exhaust spark as powder finishes burning.
+            // Inherits shell velocity so thrust burns leave a subtle flight trail.
+            if (Math.random() < POWDER_SPARK_CHANCE) {
+                this._emitPowderSpark(x, y, i);
+            }
             grid.materialId[i] = MAT.GAS;
             grid.temperature[i] = 5;
             grid.lifetime[i] = 0;
         }
+    }
+
+    _emitPowderSpark(x, y, i) {
+        const grid = this.grid;
+        const gid = grid.groupId[i];
+        const group = gid ? this.rigidBodies.groups.find(g => g.id === gid) : null;
+        // Exhaust trail only for thrusting nozzles — not sealed bombs / pad charges.
+        if (!group || !group.nozzle || !group.nozzle.hasNozzle) return;
+
+        let vx = (Math.random() - 0.5) * 0.35 + (group.velX || 0);
+        let vy = 0.15 + Math.random() * 0.45 + (group.velY || 0); // slight downward drift
+        // Warm ember tones — dimmer than payload sparkles
+        const t = Math.random();
+        const r = t < 0.5 ? 220 : 255;
+        const gCol = t < 0.5 ? 140 : 190;
+        const b = t < 0.5 ? 40 : 60;
+        const life = POWDER_SPARK_LIFE_MIN +
+            Math.floor(Math.random() * (POWDER_SPARK_LIFE_MAX - POWDER_SPARK_LIFE_MIN + 1));
+        this.particles.add(
+            x + 0.5, y + 0.5,
+            vx, vy,
+            r, gCol, b,
+            life,
+            POWDER_SPARK_SIZE + Math.random() * 0.4,
+            false, // no streak trail — keep it quiet
+            { kind: PARTICLE_POWDER_EMBER, gravity: 0.02, dragX: 0.96, dragY: 0.94 }
+        );
     }
 
     burnCardboard(x, y, i) {

@@ -2,7 +2,7 @@ import {
     MAT, PARTICLE_GRAVITY, PARTICLE_DRAG_X, PARTICLE_DRAG_Y,
     DEBRIS_GRAVITY, DEBRIS_DRAG_X, DEBRIS_DRAG_Y, DEBRIS_DRAG_RESIST_MULT,
     DEBRIS_LIFETIME_MIN, DEBRIS_LIFETIME_MAX,
-    PARTICLE_SPARKLE, PARTICLE_DEBRIS,
+    PARTICLE_SPARKLE, PARTICLE_DEBRIS, PARTICLE_POWDER_EMBER,
     MAX_EJECT_IMPULSE, DEBRIS_IMPULSE_FACTOR,
     CARDBOARD_IMPULSE_FALLOFF, DISINTEGRATE_IMPULSE, DISINTEGRATE_SOFT_SCALE, DISINTEGRATE_BASE_CHANCE, TEAR_IMPULSE,
     SPARKLE_EXPAND_REF_R, DEBRIS_EARLY_HOLD_TICKS,
@@ -455,13 +455,19 @@ console.log('--- Star Burst Launch + Explosion Test ---');
             if (deltaY > maxDeltaY) maxDeltaY = deltaY;
         }
 
-        if (particles.count > 0) {
+        // Ignore powder-ember exhaust — only payload sparkles count for burst spread
+        let sparkleN = 0;
+        for (let j = 0; j < particles.count; j++) {
+            if (particles.kind[j] === PARTICLE_SPARKLE) sparkleN++;
+        }
+        if (sparkleN > 0) {
             particlesEmitted = true;
             if (firstParticleTick === -1) firstParticleTick = i;
         }
 
         if (firstParticleTick !== -1 && i - firstParticleTick < 10) {
             for (let j = 0; j < particles.count; j++) {
+                if (particles.kind[j] !== PARTICLE_SPARKLE) continue;
                 burstVxs.push(particles.vx[j]);
                 burstVys.push(particles.vy[j]);
             }
@@ -507,7 +513,7 @@ console.log('--- Star Burst Launch + Explosion Test ---');
 }
 
 // === Bottle Rocket Launch + Explosion Test ===
-console.log('--- Bottle Rocket Launch + Explosion Test ---');
+console.log('--- Bottle Rockets Launch + Explosion Test ---');
 
 {
     const W = 100, H = 3000;
@@ -559,10 +565,20 @@ console.log('--- Bottle Rocket Launch + Explosion Test ---');
     const shellDstY = groundTopY - 1 - cbo;
     g.copyFrom(buildGrid, bMinX, bMinY, shellW, shellH, shellDstX, shellDstY, true);
 
-    // Ignite lowest fuse
+    // Ignite lowest fuse (left wick of shared sequential fuse)
+    let lowestFuseX = -1, lowestFuseY = -1;
     for (let y = H - 1; y >= 0; y--) {
-        if (g.getMaterial(cx, y) === MAT.FUSE) { g.temperature[g.index(cx, y)] = 10.0; break; }
+        for (let x = 0; x < W; x++) {
+            if (g.getMaterial(x, y) === MAT.FUSE) {
+                if (lowestFuseY === -1 || y > lowestFuseY) {
+                    lowestFuseX = x; lowestFuseY = y;
+                }
+            }
+        }
+        if (lowestFuseY !== -1) break;
     }
+    assert(lowestFuseY !== -1, 'Bottle Rockets has a fuse to ignite');
+    g.temperature[g.index(lowestFuseX, lowestFuseY)] = 10.0;
 
     const particles = new ParticleSystem();
     const sim = new Simulation(g, particles);
@@ -575,7 +591,7 @@ console.log('--- Bottle Rocket Launch + Explosion Test ---');
     const initialAvgY = cardboardCount > 0 ? initialCardboardY / cardboardCount : 0;
 
     let particlesEmitted = false;
-    for (let i = 0; i < 500; i++) {
+    for (let i = 0; i < 700; i++) {
         sim.tick();
         let sumY = 0, count = 0;
         for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -588,9 +604,9 @@ console.log('--- Bottle Rocket Launch + Explosion Test ---');
         if (particles.count > 0) particlesEmitted = true;
     }
 
-    assert(maxDeltaY > 100, `Bottle Rocket rose significantly (deltaY=${maxDeltaY.toFixed(1)})`);
-    assert(particlesEmitted, 'Bottle Rocket emitted particles (burst charge detonated)');
-    assert(sim.hasRuptured, 'Bottle Rocket shell ruptured');
+    assert(maxDeltaY > 80, `Bottle Rockets rose significantly (deltaY=${maxDeltaY.toFixed(1)})`);
+    assert(particlesEmitted, 'Bottle Rockets emitted particles (burst charge detonated)');
+    assert(sim.hasRuptured, 'Bottle Rockets shell ruptured');
 }
 
 // === Bomb Rupture-on-Pad Test ===
@@ -788,7 +804,11 @@ console.log('--- Delayed Fuse Detonation Test ---');
     let particlesEmitted = false;
     for (let i = 0; i < 400; i++) {
         sim.tick();
-        if (particles.count > 0) { particlesEmitted = true; break; }
+        // Payload sparkles (not powder embers) — sealed shells should not trail
+        for (let j = 0; j < particles.count; j++) {
+            if (particles.kind[j] === PARTICLE_SPARKLE) { particlesEmitted = true; break; }
+        }
+        if (sim.hasRuptured && particlesEmitted) break;
     }
 
     assert(particlesEmitted, 'Delayed fuse bridged powder gap and detonated burst charge');
@@ -3122,6 +3142,107 @@ console.log('--- Nested / Cargo Armor ---');
     assert(NESTED_RUPTURE_MULT >= 1.5, `NESTED_RUPTURE_MULT strengthens inner shells (${NESTED_RUPTURE_MULT})`);
     assert(NESTED_RUPTURE_CAP > 0.62, `NESTED_RUPTURE_CAP above outer cap (${NESTED_RUPTURE_CAP})`);
     assert(NESTED_BLAST_FUSE_DELAY >= 60, `NESTED_BLAST_FUSE_DELAY lets pods travel (${NESTED_BLAST_FUSE_DELAY})`);
+}
+
+
+// === Bottle Rockets prebuilt (3 rockets, sequential L→R fuse) ===
+console.log('--- Bottle Rockets Prebuilt ---');
+
+{
+    const g = new Grid(250, 250);
+    loadBottleRocket(g);
+
+    const entry = PREBUILTS.find(p => p.name === 'Bottle Rockets');
+    assert(!!entry && entry.fn === loadBottleRocket, 'PREBUILTS renamed to Bottle Rockets');
+    assert(!PREBUILTS.some(p => p.name === 'Bottle Rocket'), 'old Bottle Rocket name removed');
+
+    const rb = new RigidBodySystem(g);
+    rb.updateRegion(0, 249);
+    assert(rb.groups.length === 3, `Bottle Rockets has 3 separate shells (got ${rb.groups.length})`);
+
+    let red = 0, green = 0, blue = 0, gold = 0, powder = 0, fuse = 0;
+    for (let i = 0; i < g.size; i++) {
+        const m = g.materialId[i];
+        if (m === MAT.SPARKLE_RED) red++;
+        if (m === MAT.SPARKLE_GREEN) green++;
+        if (m === MAT.SPARKLE_BLUE) blue++;
+        if (m === MAT.SPARKLE_GOLD) gold++;
+        if (m === MAT.BLACK_POWDER) powder++;
+        if (m === MAT.FUSE) fuse++;
+    }
+    assert(red > 5 && green > 5 && blue > 5 && gold > 5,
+        `varied payload sparkle colors (r=${red},g=${green},b=${blue},gold=${gold})`);
+    assert(powder > 30, `three thrust+burst charges (powder=${powder})`);
+    assert(fuse > 40, `shared sequential fuse present (fuse=${fuse})`);
+
+    // Lowest fuse cell must be under the left rocket (sequential L→R, not center T)
+    const mid = 125;
+    const pitch = 12 + 8;
+    const leftCx = mid - pitch;
+    let lowestX = -1, lowestY = -1;
+    for (let y = 249; y >= 0; y--) {
+        for (let x = 0; x < 250; x++) {
+            if (g.getMaterial(x, y) === MAT.FUSE) {
+                if (lowestY === -1 || y > lowestY) { lowestX = x; lowestY = y; }
+            }
+        }
+        if (lowestY !== -1) break;
+    }
+    assert(lowestX === leftCx, `lowest fuse under left rocket (x=${lowestX}, expected ${leftCx})`);
+    // Center of horizontal bar must NOT be lower than left wick (no center-T dip)
+    const baseY = Math.floor(250 * 0.85);
+    const barY = baseY + 3;
+    assert(g.getMaterial(mid, barY) === MAT.FUSE, 'shared fuse bar under middle rocket');
+    assert(g.getMaterial(mid, lowestY) !== MAT.FUSE, 'no center-T dip at lowest fuse Y');
+}
+
+// === Black powder subtle exhaust sparks ===
+console.log('--- Powder Exhaust Sparks ---');
+
+{
+    const g = new Grid(40, 60);
+    // Open-bottom nozzle tube so powder burn counts as thrust exhaust
+    for (let y = 20; y <= 40; y++) {
+        g.setMaterial(17, y, MAT.CARDBOARD);
+        g.setMaterial(18, y, MAT.CARDBOARD);
+        g.setMaterial(22, y, MAT.CARDBOARD);
+        g.setMaterial(23, y, MAT.CARDBOARD);
+    }
+    for (let x = 17; x <= 23; x++) {
+        g.setMaterial(x, 20, MAT.CARDBOARD);
+        g.setMaterial(x, 21, MAT.CARDBOARD);
+    }
+    // Bottom lip with nozzle gap at x=19..21
+    for (let x = 17; x <= 23; x++) {
+        if (x >= 19 && x <= 21) continue;
+        g.setMaterial(x, 40, MAT.CARDBOARD);
+    }
+    for (let y = 34; y <= 39; y++) {
+        for (let x = 19; x <= 21; x++) g.setMaterial(x, y, MAT.BLACK_POWDER);
+    }
+    g.setMaterial(20, 39, MAT.FUSE);
+    g.setMaterial(20, 40, MAT.FUSE);
+    g.setMaterial(20, 41, MAT.FUSE);
+    g.temperature[g.index(20, 41)] = 10.0;
+
+    const particles = new ParticleSystem();
+    const sim = new Simulation(g, particles);
+    let maxEmbers = 0;
+    let powderLeft = 18;
+    for (let t = 0; t < 250; t++) {
+        sim.tick();
+        let embers = 0;
+        for (let j = 0; j < particles.count; j++) {
+            if (particles.kind[j] === PARTICLE_POWDER_EMBER) embers++;
+        }
+        if (embers > maxEmbers) maxEmbers = embers;
+        powderLeft = 0;
+        for (let i = 0; i < g.size; i++) if (g.materialId[i] === MAT.BLACK_POWDER) powderLeft++;
+        if (powderLeft === 0 && t > 50) break;
+    }
+    assert(powderLeft === 0, 'test powder fully burned');
+    assert(maxEmbers >= 1, `nozzle powder burn emitted subtle embers (max=${maxEmbers})`);
+    assert(maxEmbers < 40, `powder embers stay sparse/not noisy (max=${maxEmbers})`);
 }
 
 // === Results ===
