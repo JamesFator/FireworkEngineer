@@ -13,9 +13,10 @@ export const PREBUILTS = [
 
 export function loadBottleRocket(grid) {
     // Three bottle rockets side-by-side with distinct payload patterns.
-    // One shared fuse: horizontal bar under the nozzles with the LOWEST
-    // point on the left so auto-ignite starts left and burns rightward
+    // One shared fuse: 1-height horizontal bar under the nozzles with the
+    // LOWEST point on the left so auto-ignite starts left and burns rightward
     // (sequential launches) — not a center-T simultaneous bridge.
+    // Rockets packed closer so L→R motor lighting is tighter in time.
     grid.clear();
 
     const mid = Math.floor(BUILD_GRID_WIDTH / 2);
@@ -23,7 +24,7 @@ export function loadBottleRocket(grid) {
     const tubeW = 12;
     const tubeH = 40;
     const halfW = Math.floor(tubeW / 2);
-    const gap = 8; // empty cells between outer walls
+    const gap = 3; // empty cells between outer walls (closer → tighter sequential fire)
     const pitch = tubeW + gap;
     const centers = [mid - pitch, mid, mid + pitch];
 
@@ -96,8 +97,8 @@ export function loadBottleRocket(grid) {
         for (let y = baseY; y >= baseY - 10; y--) {
             grid.setMaterial(cx, y, MAT.FUSE);
         }
-        // External stub down to the shared double bar (baseY+2 / baseY+3)
-        for (let y = baseY + 1; y <= baseY + 3; y++) {
+        // External stub down to the shared 1-height bar (baseY+2)
+        for (let y = baseY + 1; y <= baseY + 2; y++) {
             grid.setMaterial(cx, y, MAT.FUSE);
         }
     }
@@ -106,15 +107,15 @@ export function loadBottleRocket(grid) {
     placeRocket(centers[1], 'stripe');
     placeRocket(centers[2], 'chevron');
 
-    // Shared fuse: two-row horizontal bar under nozzles so L→R continuity
-    // survives T-junction handoff into each motor (single-row bars could
-    // burn out at the junction before lighting the next stub).
+    // Shared fuse: single-height horizontal bar. A one-pixel stub at the LEFT
+    // (first) junction gives L→R burn an extra handoff cell without a double-row bar.
     const leftCx = centers[0];
     const rightCx = centers[2];
+    const barY = baseY + 2;
     for (let x = leftCx; x <= rightCx; x++) {
-        grid.setMaterial(x, baseY + 2, MAT.FUSE);
-        grid.setMaterial(x, baseY + 3, MAT.FUSE);
+        grid.setMaterial(x, barY, MAT.FUSE);
     }
+    grid.setMaterial(leftCx, barY + 1, MAT.FUSE); // single-pixel stub at left junction
     // Left-lowest wick (autoIgnite picks this — sequential left→right, not center T)
     for (let y = baseY + 4; y <= baseY + 7; y++) {
         grid.setMaterial(leftCx, y, MAT.FUSE);

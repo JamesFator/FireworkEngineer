@@ -332,8 +332,8 @@ export class RigidBodySystem {
     }
 
     // Move a rigid body group by integer steps (dx, dy)
-    // Exterior face nozzle gap → virtual wall keys (so open tubes keep an interior).
-    // Mirrors PressureSystem.detectNozzleExteriorFaces: gap on any AABB face.
+    // Exterior face nozzle gaps → virtual wall keys (so open tubes keep an interior).
+    // Seals ALL faces with gaps (multi-nozzle) — mirrors PressureSystem.listNozzleExteriorFaces.
     nozzleVirtualWalls(group) {
         const grid = this.grid;
         let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -354,28 +354,23 @@ export class RigidBodySystem {
         }
 
         const w = grid.width;
-        const faces = [];
-        const pushFace = (occupied, prefer, makeKey) => {
+        const walls = new Set();
+        const pushFace = (occupied, makeKey) => {
             if (occupied.size < 2) return;
             let spanMin = Infinity, spanMax = -Infinity;
             for (const v of occupied) {
                 if (v < spanMin) spanMin = v;
                 if (v > spanMax) spanMax = v;
             }
-            const walls = new Set();
-            let gaps = 0;
             for (let v = spanMin; v <= spanMax; v++) {
-                if (!occupied.has(v)) { walls.add(makeKey(v)); gaps++; }
+                if (!occupied.has(v)) walls.add(makeKey(v));
             }
-            if (gaps > 0) faces.push({ gaps, walls, prefer });
         };
-        pushFace(bottom, 0, (x) => maxY * w + x);
-        pushFace(top, 1, (x) => minY * w + x);
-        pushFace(left, 2, (y) => y * w + minX);
-        pushFace(right, 3, (y) => y * w + maxX);
-        if (faces.length === 0) return null;
-        faces.sort((a, b) => (b.gaps - a.gaps) || (a.prefer - b.prefer));
-        return faces[0].walls;
+        pushFace(bottom, (x) => maxY * w + x);
+        pushFace(top, (x) => minY * w + x);
+        pushFace(left, (y) => y * w + minX);
+        pushFace(right, (y) => y * w + maxX);
+        return walls.size > 0 ? walls : null;
     }
 
     moveGroup(group, dx, dy) {

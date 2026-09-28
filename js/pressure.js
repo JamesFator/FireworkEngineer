@@ -101,9 +101,14 @@ export class PressureSystem {
         group.forceY += wallForces.fy * PRESSURE_FORCE_MULT;
         group.torque += wallForces.torque * PRESSURE_FORCE_MULT;
 
-        const nozzle = group.nozzle;
+        // Sum thrust from every exterior-face nozzle (bottom→up, right→left, …).
+        // Dual-gap shells (e.g. bottom + right) fly on the combined force.
+        const nozzles = (group.nozzles && group.nozzles.length)
+            ? group.nozzles
+            : (group.nozzle && group.nozzle.hasNozzle ? [group.nozzle] : []);
 
-        if (nozzle && nozzle.hasNozzle) {
+        for (const nozzle of nozzles) {
+            if (!nozzle || !nozzle.hasNozzle) continue;
             const outX = nozzle.outX ?? 0;
             const outY = nozzle.outY ?? 1;
             const gMinX = nozzle.gapMinX, gMaxX = nozzle.gapMaxX;
@@ -129,54 +134,54 @@ export class PressureSystem {
                 if (regionHasNozzle) break;
             }
 
-            if (regionHasNozzle) {
-                // Blocked unless some gap cell opens to EMPTY/GAS (or world edge) outward
-                let nozzleBlocked = true;
-                for (let y = gMinY; y <= gMaxY && nozzleBlocked; y++) {
-                    for (let x = gMinX; x <= gMaxX; x++) {
-                        const ox = x + outX;
-                        const oy = y + outY;
-                        if (!grid.inBounds(ox, oy)) {
-                            nozzleBlocked = false;
-                            break;
-                        }
-                        const matOut = grid.getMaterial(ox, oy);
-                        if (matOut === MAT.EMPTY || matOut === MAT.GAS) {
-                            nozzleBlocked = false;
-                            break;
-                        }
+            if (!regionHasNozzle) continue;
+
+            // Blocked unless some gap cell opens to EMPTY/GAS (or world edge) outward
+            let nozzleBlocked = true;
+            for (let y = gMinY; y <= gMaxY && nozzleBlocked; y++) {
+                for (let x = gMinX; x <= gMaxX; x++) {
+                    const ox = x + outX;
+                    const oy = y + outY;
+                    if (!grid.inBounds(ox, oy)) {
+                        nozzleBlocked = false;
+                        break;
                     }
-                }
-
-                if (!nozzleBlocked) {
-                    const thrust = pressure * nozzle.width * PRESSURE_FORCE_MULT * 2;
-                    // Thrust opposite the exterior outward normal (bottom gap → up).
-                    // Body-frame rotate only when rotation is baked into the grid.
-                    let dirX = -outX;
-                    let dirY = -outY;
-                    if (group.rasterizeRotation) {
-                        const angle = group.angle || 0;
-                        const cos = Math.cos(angle), sin = Math.sin(angle);
-                        const rdx = dirX * cos - dirY * sin;
-                        const rdy = dirX * sin + dirY * cos;
-                        dirX = rdx;
-                        dirY = rdy;
+                    const matOut = grid.getMaterial(ox, oy);
+                    if (matOut === MAT.EMPTY || matOut === MAT.GAS) {
+                        nozzleBlocked = false;
+                        break;
                     }
-
-                    const tfx = dirX * thrust;
-                    const tfy = dirY * thrust;
-                    group.forceX += tfx;
-                    group.forceY += tfy;
-
-                    const nozzleMidX = (gMinX + gMaxX) * 0.5 + 0.5;
-                    const nozzleMidY = (gMinY + gMaxY) * 0.5 + 0.5;
-                    const rx = nozzleMidX - group.comX;
-                    const ry = nozzleMidY - group.comY;
-                    group.torque += rx * tfy - ry * tfx;
-
-                    this.ventGas(group, enclosed, nozzle);
                 }
             }
+
+            if (nozzleBlocked) continue;
+
+            const thrust = pressure * nozzle.width * PRESSURE_FORCE_MULT * 2;
+            // Thrust opposite the exterior outward normal (bottom gap → up).
+            // Body-frame rotate only when rotation is baked into the grid.
+            let dirX = -outX;
+            let dirY = -outY;
+            if (group.rasterizeRotation) {
+                const angle = group.angle || 0;
+                const cos = Math.cos(angle), sin = Math.sin(angle);
+                const rdx = dirX * cos - dirY * sin;
+                const rdy = dirX * sin + dirY * cos;
+                dirX = rdx;
+                dirY = rdy;
+            }
+
+            const tfx = dirX * thrust;
+            const tfy = dirY * thrust;
+            group.forceX += tfx;
+            group.forceY += tfy;
+
+            const nozzleMidX = (gMinX + gMaxX) * 0.5 + 0.5;
+            const nozzleMidY = (gMinY + gMaxY) * 0.5 + 0.5;
+            const rx = nozzleMidX - group.comX;
+            const ry = nozzleMidY - group.comY;
+            group.torque += rx * tfy - ry * tfx;
+
+            this.ventGas(group, enclosed, nozzle);
         }
 
         // Kerbal-like: thicker walls (more mass per chamber volume) hold more pressure.
@@ -229,31 +234,51 @@ export class PressureSystem {
         return { fx, fy, torque };
     }
 
-    // Virtual-wall keys that seal a nozzle gap for enclosure flood-fill.
-    nozzleVirtualWallSet(nozzle) {
-        if (!nozzle || !nozzle.hasNozzle) return null;
+    // Virtual-wall keys that seal nozzle gap(s) for enclosure flood-fill.
+    // Accepts one nozzle, an array of nozzles, or null.
+    nozzleVirtualWallSet(nozzleOrList) {
+        if (!nozzleOrList) return null;
+        const list = Array.isArray(nozzleOrList) ? nozzleOrList : [nozzleOrList];
         const w = this.grid.width;
         const walls = new Set();
-        const gMinX = nozzle.gapMinX, gMaxX = nozzle.gapMaxX;
-        const gMinY = nozzle.gapMinY ?? nozzle.y;
-        const gMaxY = nozzle.gapMaxY ?? nozzle.y;
-        for (let y = gMinY; y <= gMaxY; y++) {
-            for (let x = gMinX; x <= gMaxX; x++) {
-                walls.add(y * w + x);
+        for (const nozzle of list) {
+            if (!nozzle || !nozzle.hasNozzle) continue;
+            const gMinX = nozzle.gapMinX, gMaxX = nozzle.gapMaxX;
+            const gMinY = nozzle.gapMinY ?? nozzle.y;
+            const gMaxY = nozzle.gapMaxY ?? nozzle.y;
+            for (let y = gMinY; y <= gMaxY; y++) {
+                for (let x = gMinX; x <= gMaxX; x++) {
+                    walls.add(y * w + x);
+                }
             }
         }
-        return walls;
+        return walls.size > 0 ? walls : null;
     }
 
     detectNozzle(group) {
-        // Without grid rematerialization, cells stay axis-aligned — detect an
-        // exterior cardboard gap on any AABB face (bottom/top/left/right).
-        if (!group.rasterizeRotation) {
-            return this.detectNozzleExteriorFaces(group);
-        }
+        // Primary nozzle (largest gap; tie-break bottom). Callers that sum
+        // multi-face thrust should use detectAllNozzles / group.nozzles.
+        const all = this.detectAllNozzles(group);
+        return all.length > 0 ? all[0] : this._emptyNozzle();
+    }
 
-        // Find extremity of the group along the current "down" direction in body
-        // frame. angle=0 → world +Y is down (screen). Body down rotates with angle.
+    // Every exterior-face nozzle (or the single body-down rim nozzle when tilted).
+    // Sorted largest-first with bottom preferred on ties.
+    detectAllNozzles(group) {
+        if (!group.rasterizeRotation) {
+            return this.listNozzleExteriorFaces(group);
+        }
+        const angle = group.angle || 0;
+        const upright = Math.abs(angle) < 0.35 || Math.abs(Math.abs(angle) - Math.PI * 2) < 0.35;
+        if (upright) {
+            return this.listNozzleExteriorFaces(group);
+        }
+        const n = this.detectNozzleBodyDownRim(group);
+        return n.hasNozzle ? [n] : [];
+    }
+
+    // Tilted + rasterized: gap along the body-down rim only.
+    detectNozzleBodyDownRim(group) {
         const angle = group.angle || 0;
         const downX = Math.sin(angle);
         const downY = Math.cos(angle);
@@ -281,13 +306,6 @@ export class PressureSystem {
 
         if (rimCells.length === 0) {
             return this._emptyNozzle();
-        }
-
-        // Nearly upright → world-aligned multi-face detection (preserves prebuilts
-        // and enables side nozzles). When tilted, use rim gaps along body-down.
-        const upright = Math.abs(angle) < 0.35 || Math.abs(Math.abs(angle) - Math.PI * 2) < 0.35;
-        if (upright) {
-            return this.detectNozzleExteriorFaces(group);
         }
 
         let minX = this.grid.width, maxX = 0, maxY = 0, minY = this.grid.height;
@@ -352,9 +370,8 @@ export class PressureSystem {
     // For each face, only the span of cells that actually sit on that face is
     // considered — so a wide bulb atop a narrow tube does NOT invent huge
     // side-nozzle "gaps" along the AABB. Thrust = −outward normal.
-    // Prefer largest gap; tie-break bottom so classic upward rockets win when
-    // multiple faces are open.
-    detectNozzleExteriorFaces(group) {
+    // Returns ALL face gaps (sorted largest-first; bottom preferred on ties).
+    listNozzleExteriorFaces(group) {
         let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
         for (const cell of group.cells) {
             if (cell.x < minX) minX = cell.x;
@@ -362,7 +379,7 @@ export class PressureSystem {
             if (cell.y < minY) minY = cell.y;
             if (cell.y > maxY) maxY = cell.y;
         }
-        if (!Number.isFinite(minX)) return this._emptyNozzle();
+        if (!Number.isFinite(minX)) return [];
 
         const bottom = new Set();
         const top = new Set();
@@ -415,14 +432,18 @@ export class PressureSystem {
         scanSpanGaps(left, -1, 0, 'left', false, minX);
         scanSpanGaps(right, 1, 0, 'right', false, maxX);
 
-        if (candidates.length === 0) return this._emptyNozzle();
-
         const faceOrder = { bottom: 0, top: 1, left: 2, right: 3 };
         candidates.sort((a, b) => {
             if (b.width !== a.width) return b.width - a.width;
             return faceOrder[a.face] - faceOrder[b.face];
         });
-        return candidates[0];
+        return candidates;
+    }
+
+    // Primary-only face pick (largest; tie-break bottom).
+    detectNozzleExteriorFaces(group) {
+        const list = this.listNozzleExteriorFaces(group);
+        return list.length > 0 ? list[0] : this._emptyNozzle();
     }
 
     // Legacy alias — world-bottom-only (tests / callers may still name it)

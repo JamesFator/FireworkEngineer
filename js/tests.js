@@ -3177,7 +3177,7 @@ console.log('--- Bottle Rockets Prebuilt ---');
 
     // Lowest fuse cell must be under the left rocket (sequential L→R, not center T)
     const mid = 125;
-    const pitch = 12 + 8;
+    const pitch = 12 + 3;
     const leftCx = mid - pitch;
     let lowestX = -1, lowestY = -1;
     for (let y = 249; y >= 0; y--) {
@@ -3189,11 +3189,12 @@ console.log('--- Bottle Rockets Prebuilt ---');
         if (lowestY !== -1) break;
     }
     assert(lowestX === leftCx, `lowest fuse under left rocket (x=${lowestX}, expected ${leftCx})`);
-    // Center of horizontal bar must NOT be lower than left wick (no center-T dip)
+    // 1-height shared bar; single-pixel stub only at left junction (not double-row bar)
     const baseY = Math.floor(250 * 0.85);
-    const barY = baseY + 3;
+    const barY = baseY + 2;
     assert(g.getMaterial(mid, barY) === MAT.FUSE, 'shared fuse bar under middle rocket');
-    assert(g.getMaterial(mid, barY - 1) === MAT.FUSE, 'shared fuse double-row under middle rocket');
+    assert(g.getMaterial(mid, barY + 1) !== MAT.FUSE, 'shared fuse is 1-height (no double-row under middle)');
+    assert(g.getMaterial(leftCx, barY + 1) === MAT.FUSE, 'single-pixel stub at left junction');
     assert(g.getMaterial(mid, lowestY) !== MAT.FUSE, 'no center-T dip at lowest fuse Y');
 }
 
@@ -3203,7 +3204,7 @@ console.log('--- Bottle Rockets Sequential Motors ---');
 {
     const g = new Grid(250, 250);
     loadBottleRocket(g);
-    const mid = 125, pitch = 20;
+    const mid = 125, pitch = 15; // tubeW 12 + gap 3
     const centers = [mid - pitch, mid, mid + pitch];
     const baseY = Math.floor(250 * 0.85);
 
@@ -3241,8 +3242,8 @@ console.log('--- Bottle Rockets Sequential Motors ---');
     assert(powderLitAt[2] !== null, `right motor powder lit (t=${powderLitAt[2]})`);
     assert(powderLitAt[0] < powderLitAt[1], `L before M (${powderLitAt[0]} < ${powderLitAt[1]})`);
     assert(powderLitAt[1] < powderLitAt[2], `M before R (${powderLitAt[1]} < ${powderLitAt[2]})`);
-    assert(powderLitAt[1] - powderLitAt[0] > 30, `sequential gap L→M (${powderLitAt[1] - powderLitAt[0]} ticks)`);
-    assert(powderLitAt[2] - powderLitAt[1] > 30, `sequential gap M→R (${powderLitAt[2] - powderLitAt[1]} ticks)`);
+    assert(powderLitAt[1] - powderLitAt[0] > 20, `sequential gap L→M (${powderLitAt[1] - powderLitAt[0]} ticks)`);
+    assert(powderLitAt[2] - powderLitAt[1] > 20, `sequential gap M→R (${powderLitAt[2] - powderLitAt[1]} ticks)`);
 }
 
 // === Black powder subtle exhaust sparks ===
@@ -3446,6 +3447,154 @@ console.log('--- Side Nozzle Detection + Thrust ---');
     }
     assert(startComX !== null && minComX !== null, 'Side Nozzle group survived ignition');
     assert(minComX < startComX - 3, `Side Nozzle moved left (start=${startComX.toFixed(1)}, min=${minComX.toFixed(1)})`);
+}
+
+
+// === Multi-nozzle diagonal thrust (bottom + right → up and left) ===
+console.log('--- Multi-Nozzle Diagonal Thrust ---');
+
+// Helper: 2-cell box with bottom through-gap + right OUTER-face gap.
+// Full through-cuts on two adjacent faces isolate the corner (4-connected);
+// outer-only right notch keeps one rigid body while still registering as a
+// right-face nozzle so thrust sums diagonally (up + left).
+function buildDiagonalNozzleBox(g, left, right, top, bot) {
+    const wallT = 2;
+    for (let t = 0; t < wallT; t++) {
+        for (let x = left; x <= right; x++) {
+            g.setMaterial(x, top + t, MAT.CARDBOARD);
+            g.setMaterial(x, bot - t, MAT.CARDBOARD);
+        }
+        for (let y = top; y <= bot; y++) {
+            g.setMaterial(left + t, y, MAT.CARDBOARD);
+            g.setMaterial(right - t, y, MAT.CARDBOARD);
+        }
+    }
+    // Bottom nozzle: through both layers (width 4, centered)
+    const bx0 = Math.floor((left + right) / 2) - 1;
+    for (let x = bx0; x <= bx0 + 3; x++) {
+        for (let t = 0; t < wallT; t++) g.setMaterial(x, bot - t, MAT.EMPTY);
+    }
+    // Right nozzle: outer column only (keeps inner wall 4-connected)
+    const ry0 = Math.floor((top + bot) / 2) - 1;
+    for (let y = ry0; y <= ry0 + 3; y++) g.setMaterial(right, y, MAT.EMPTY);
+    return { bx0, ry0, wallT };
+}
+
+{
+    const g = new Grid(40, 40);
+    const { bx0, ry0 } = buildDiagonalNozzleBox(g, 10, 25, 10, 29);
+    for (let y = 12; y <= 27; y++) {
+        for (let x = 12; x <= 23; x++) {
+            if (g.getMaterial(x, y) === MAT.EMPTY) g.setMaterial(x, y, MAT.GAS);
+        }
+    }
+
+    const rb = new RigidBodySystem(g);
+    rb.updateRegion(0, 39);
+    assert(rb.groups.length === 1, `diagonal nozzle shell is one body (got ${rb.groups.length})`);
+    const ps = new PressureSystem(g, rb, new ParticleSystem());
+    const group = rb.groups[0];
+    const nozzles = ps.detectAllNozzles(group);
+    group.nozzles = nozzles;
+    group.nozzle = nozzles[0];
+    assert(nozzles.length >= 2, `detects bottom+right nozzles (got ${nozzles.length}: ${nozzles.map(n => n.face + ':' + n.width).join(',')})`);
+    const faces = new Set(nozzles.map(n => n.face));
+    assert(faces.has('bottom'), 'bottom nozzle present');
+    assert(faces.has('right'), 'right nozzle present');
+
+    const walls = ps.nozzleVirtualWallSet(nozzles);
+    assert(walls && walls.size >= 6, `all nozzle gaps sealed as virtual walls (size=${walls && walls.size})`);
+    const enclosed = rb.findEnclosedCells(group, walls);
+    assert(enclosed.length > 10, `multi-nozzle chamber enclosed (${enclosed.length})`);
+
+    group.enclosedCells = enclosed;
+    group.forceX = 0; group.forceY = 0; group.torque = 0;
+    ps.computePressureForGroup(group);
+    assert(group.forceX < -1, `right nozzle contributes leftward thrust (fx=${group.forceX.toFixed(2)})`);
+    assert(group.forceY < -1, `bottom nozzle contributes upward thrust (fy=${group.forceY.toFixed(2)})`);
+    assert(Math.abs(group.forceX) > 1 && Math.abs(group.forceY) > 1,
+        `diagonal combined force (|fx|=${Math.abs(group.forceX).toFixed(1)}, |fy|=${Math.abs(group.forceY).toFixed(1)})`);
+}
+
+{
+    // Single bottom nozzle still primary-only (regression)
+    const g = new Grid(30, 30);
+    for (let y = 8; y <= 22; y++) {
+        g.setMaterial(10, y, MAT.CARDBOARD);
+        g.setMaterial(11, y, MAT.CARDBOARD);
+        g.setMaterial(18, y, MAT.CARDBOARD);
+        g.setMaterial(19, y, MAT.CARDBOARD);
+    }
+    for (let x = 10; x <= 19; x++) {
+        g.setMaterial(x, 8, MAT.CARDBOARD);
+        g.setMaterial(x, 9, MAT.CARDBOARD);
+    }
+    for (let y = 10; y <= 21; y++) {
+        for (let x = 12; x <= 17; x++) g.setMaterial(x, y, MAT.GAS);
+    }
+    const rb = new RigidBodySystem(g);
+    rb.updateRegion(0, 29);
+    const ps = new PressureSystem(g, rb, new ParticleSystem());
+    const group = rb.groups[0];
+    const all = ps.detectAllNozzles(group);
+    assert(all.length === 1 && all[0].face === 'bottom',
+        `single bottom nozzle only (n=${all.length}, face=${all[0] && all[0].face})`);
+    group.nozzles = all;
+    group.nozzle = all[0];
+    const walls = ps.nozzleVirtualWallSet(all);
+    group.enclosedCells = rb.findEnclosedCells(group, walls);
+    group.forceX = 0; group.forceY = 0;
+    ps.computePressureForGroup(group);
+    assert(group.forceY < -1, `single bottom still thrusts up (fy=${group.forceY.toFixed(2)})`);
+    assert(Math.abs(group.forceX) < Math.abs(group.forceY) * 0.5,
+        `single bottom mostly vertical (|fx|=${Math.abs(group.forceX).toFixed(1)})`);
+}
+
+{
+    // Flight: bottom+right dual nozzle drifts up and left under pressure
+    const W = 80, H = 80;
+    const g = new Grid(W, H);
+    for (let x = 0; x < W; x++) {
+        g.setMaterial(x, H - 2, MAT.LAUNCHER);
+        g.setMaterial(x, H - 1, MAT.LAUNCHER);
+    }
+    const left = 30, right = 45, top = 40, bot = 55;
+    buildDiagonalNozzleBox(g, left, right, top, bot);
+    for (let y = top + 2; y <= bot - 2; y++) {
+        for (let x = left + 2; x <= right - 2; x++) {
+            if (g.getMaterial(x, y) === MAT.EMPTY) g.setMaterial(x, y, MAT.BLACK_POWDER);
+        }
+    }
+    // Fuse in through bottom gap + descending wick
+    const midX = Math.floor((left + right) / 2);
+    g.setMaterial(midX, bot - 1, MAT.FUSE);
+    g.setMaterial(midX, bot, MAT.FUSE);
+    for (let y = bot + 1; y <= bot + 6; y++) g.setMaterial(midX, y, MAT.FUSE);
+
+    let lx = -1, ly = -1;
+    for (let y = H - 1; y >= 0; y--) {
+        for (let x = 0; x < W; x++) {
+            if (g.getMaterial(x, y) === MAT.FUSE) {
+                if (ly === -1 || y > ly) { lx = x; ly = y; }
+            }
+        }
+        if (ly !== -1) break;
+    }
+    g.temperature[g.index(lx, ly)] = 10.0;
+
+    const sim = new Simulation(g, new ParticleSystem());
+    let startComX = null, startComY = null, minComX = null, minComY = null;
+    for (let t = 0; t < 350; t++) {
+        sim.tick();
+        if (sim.rigidBodies.groups.length === 0) break;
+        const grp = sim.rigidBodies.groups[0];
+        if (startComX === null) { startComX = grp.comX; startComY = grp.comY; }
+        if (minComX === null || grp.comX < minComX) minComX = grp.comX;
+        if (minComY === null || grp.comY < minComY) minComY = grp.comY;
+    }
+    assert(startComX !== null, 'dual-nozzle group survived ignition');
+    assert(minComX < startComX - 2, `dual nozzle moved left (startX=${startComX.toFixed(1)}, minX=${minComX.toFixed(1)})`);
+    assert(minComY < startComY - 2, `dual nozzle moved up (startY=${startComY.toFixed(1)}, minY=${minComY.toFixed(1)})`);
 }
 
 // === Results ===

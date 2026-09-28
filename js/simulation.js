@@ -82,13 +82,11 @@ export class Simulation {
         this.enclosedSet = new Set();
         const w = this.grid.width;
         for (const group of this.rigidBodies.groups) {
-            const nozzle = this.pressure.detectNozzle(group);
-            group.nozzle = nozzle;
+            const nozzles = this.pressure.detectAllNozzles(group);
+            group.nozzles = nozzles;
+            group.nozzle = nozzles.length > 0 ? nozzles[0] : this.pressure._emptyNozzle();
 
-            let virtualWalls = null;
-            if (nozzle.hasNozzle) {
-                virtualWalls = this.pressure.nozzleVirtualWallSet(nozzle);
-            }
+            const virtualWalls = this.pressure.nozzleVirtualWallSet(nozzles);
 
             const enclosed = this.rigidBodies.findEnclosedCells(group, virtualWalls);
             group.enclosedCells = enclosed;
@@ -137,11 +135,10 @@ export class Simulation {
         // 6b. Rebuild enclosed set after rigid body movement (positions changed)
         this.enclosedSet = new Set();
         for (const group of this.rigidBodies.groups) {
-            const nozzle = this.pressure.detectNozzle(group);
-            let virtualWalls = null;
-            if (nozzle.hasNozzle) {
-                virtualWalls = this.pressure.nozzleVirtualWallSet(nozzle);
-            }
+            const nozzles = this.pressure.detectAllNozzles(group);
+            group.nozzles = nozzles;
+            group.nozzle = nozzles.length > 0 ? nozzles[0] : this.pressure._emptyNozzle();
+            const virtualWalls = this.pressure.nozzleVirtualWallSet(nozzles);
             const enclosed = this.rigidBodies.findEnclosedCells(group, virtualWalls);
             group.enclosedCells = enclosed;
             for (const cell of enclosed) {
