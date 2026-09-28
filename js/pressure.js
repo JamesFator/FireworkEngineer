@@ -1,4 +1,4 @@
-import { MAT, PRESSURE_FORCE_MULT, RUPTURE_THICKNESS_MULT } from './constants.js';
+import { MAT, PRESSURE_FORCE_MULT, RUPTURE_THICKNESS_MULT, NESTED_RUPTURE_MULT, NESTED_RUPTURE_CAP } from './constants.js';
 
 export class PressureSystem {
     constructor(grid, rigidBodySystem, particles) {
@@ -162,7 +162,12 @@ export class PressureSystem {
         // Cap so sealed burst chambers can still overpressure thick outer shells
         // (thrust vents keep operating pressure well below the cap).
         const thickness = group.mass / Math.max(1, volume);
-        const ruptureLimit = Math.min(0.62, Math.max(0.14, RUPTURE_THICKNESS_MULT * thickness));
+        let ruptureLimit = Math.min(0.62, Math.max(0.14, RUPTURE_THICKNESS_MULT * thickness));
+        // Nested / cargo pods: thicker effective resistance so inner cardboard
+        // outlasts the outer shell and bursts on its own fuse delay.
+        if (group.nestedArmor) {
+            ruptureLimit = Math.min(NESTED_RUPTURE_CAP, Math.max(ruptureLimit, ruptureLimit * NESTED_RUPTURE_MULT));
+        }
         if (pressure > ruptureLimit) {
             this.checkRupture(group, pressure);
         }

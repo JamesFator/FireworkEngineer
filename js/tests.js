@@ -9,6 +9,7 @@ import {
     DEBRIS_PIECE_SQRT_SCALE, DEBRIS_PIECE_MIN, DEBRIS_PIECE_MAX,
     RUPTURE_THICKNESS_MULT, RIGID_BODY_GRAVITY,
     BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT, LAUNCH_GRID_WIDTH,
+    NESTED_RUPTURE_MULT, NESTED_RUPTURE_CAP, NESTED_BLAST_FUSE_DELAY,
 } from './constants.js';
 import { MATERIALS } from './materials.js';
 import { Grid } from './grid.js';
@@ -2008,11 +2009,8 @@ console.log('--- Staged Multi-Body ---');
     const podSpeed = Math.hypot(podAfter.velX, podAfter.velY);
     assert(podSpeed > podVel0 + 0.05, `blast imparts linear velocity to pod (speed=${podSpeed.toFixed(3)})`);
 
-    // Fuse should be heated
+    // Nested/cargo armor: outer blast must NOT instant-cook interior fuse; schedule delay.
     let fuseHot = false;
-    for (const c of podAfter.cells) {
-        // check nearby fuse in pod enclosure
-    }
     for (let y = 12; y <= 18; y++) {
         for (let x = 28; x <= 34; x++) {
             if (g.getMaterial(x, y) === MAT.FUSE && g.temperature[g.index(x, y)] >= 1.0) {
@@ -2020,7 +2018,13 @@ console.log('--- Staged Multi-Body ---');
             }
         }
     }
-    assert(fuseHot, 'outer blast lights pod fuse');
+    assert(!fuseHot, 'nested armor: outer blast does not instant-light interior fuse');
+    // Restore nestedArmor + delay from pre-rebuild blast stamp (updateRegion keeps them)
+    assert(podAfter.nestedArmor === true, 'pod keeps nestedArmor after outer blast');
+    assert(
+        podAfter.blastFuseDelay === NESTED_BLAST_FUSE_DELAY,
+        `pod schedules delayed fuse wake (delay=${podAfter.blastFuseDelay})`
+    );
 }
 
 {
@@ -3021,16 +3025,12 @@ console.log('--- Fuse Gas Seal / The Triforce ---');
     launch.temperature[launch.index(fuseX, fuseY)] = 1.0;
 
     let peakH = 0, outerRuptureTick = -1, outerRuptureH = -1;
-    let podsAfterOuter = -1, secondaryDetonations = 0;
-    let prevDetonated = 0;
+    let podsAfterOuter = -1, firstSecondaryDt = -1, maxPodTravel = 0;
+    let podPosAtOuter = null;
     for (let t = 0; t < 2200; t++) {
-        const detBefore = sim.rigidBodies.groups.filter(gr => gr.detonated).length;
         sim.tick();
+        // detonated flags do not survive updateRegion rebuilds — track live count
         const live = sim.rigidBodies.groups.filter(gr => !gr.detonated);
-        const all = sim.rigidBodies.groups;
-        const detonated = all.filter(gr => gr.detonated).length;
-        if (detonated > prevDetonated && prevDetonated >= 1) secondaryDetonations += detonated - prevDetonated;
-        prevDetonated = detonated;
 
         if (live.length) {
             const outer = [...live].sort((a, b) => b.cells.length - a.cells.length)[0];
@@ -3048,6 +3048,22 @@ console.log('--- Fuse Gas Seal / The Triforce ---');
                 outerRuptureH = peakH;
             }
             podsAfterOuter = live.length;
+            podPosAtOuter = live.map(gr => {
+                sim.rigidBodies.recomputeMassProperties(gr);
+                return { x: gr.comX, y: gr.comY };
+            });
+        }
+        if (outerRuptureTick >= 0 && podPosAtOuter) {
+            for (const gr of live) {
+                sim.rigidBodies.recomputeMassProperties(gr);
+                for (const o of podPosAtOuter) {
+                    const d = Math.hypot(gr.comX - o.x, gr.comY - o.y);
+                    if (d > maxPodTravel) maxPodTravel = d;
+                }
+            }
+            if (firstSecondaryDt < 0 && live.length < podsAfterOuter) {
+                firstSecondaryDt = t - outerRuptureTick;
+            }
         }
         if (t > 400 && live.length === 0) break;
         if (t > 1800 && sim.hasRuptured) break;
@@ -3055,11 +3071,57 @@ console.log('--- Fuse Gas Seal / The Triforce ---');
     assert(peakH > 80, `Triforce climbs (peakH=${peakH.toFixed(0)})`);
     assert(outerRuptureTick > 0, `Triforce outer ruptures (tick=${outerRuptureTick})`);
     assert(podsAfterOuter >= 1, `pods survive outer burst (live=${podsAfterOuter})`);
-    // Secondary staging: at least one pod detonates after outer (or still flying lit)
     assert(
-        secondaryDetonations >= 1 || podsAfterOuter >= 1,
-        `Triforce stages pods after outer (secondary=${secondaryDetonations}, pods=${podsAfterOuter})`
+        firstSecondaryDt >= 0,
+        `Triforce secondary pods detonate after outer (dt=${firstSecondaryDt}, pods=${podsAfterOuter})`
     );
+    assert(
+        firstSecondaryDt >= NESTED_BLAST_FUSE_DELAY * 0.7,
+        `pods fly on nested fuse delay before bursting (dt=${firstSecondaryDt}, delay=${NESTED_BLAST_FUSE_DELAY})`
+    );
+    assert(
+        maxPodTravel > 80,
+        `pods travel after outer burst before popping (travel=${maxPodTravel.toFixed(0)})`
+    );
+}
+
+// === Nested / Cargo Armor (engine rule) ===
+console.log('--- Nested / Cargo Armor ---');
+
+{
+    // Cargo stamp: inner pod gets nestedArmor while inside outer hull
+    const g = new Grid(40, 40);
+    for (let x = 5; x <= 30; x++) {
+        g.setMaterial(x, 5, MAT.CARDBOARD);
+        g.setMaterial(x, 30, MAT.CARDBOARD);
+    }
+    for (let y = 5; y <= 30; y++) {
+        g.setMaterial(5, y, MAT.CARDBOARD);
+        g.setMaterial(30, y, MAT.CARDBOARD);
+    }
+    for (let x = 14; x <= 18; x++) {
+        g.setMaterial(x, 14, MAT.CARDBOARD);
+        g.setMaterial(x, 18, MAT.CARDBOARD);
+    }
+    for (let y = 14; y <= 18; y++) {
+        g.setMaterial(14, y, MAT.CARDBOARD);
+        g.setMaterial(18, y, MAT.CARDBOARD);
+    }
+    const rb = new RigidBodySystem(g);
+    rb.updateRegion(0, 39);
+    assert(rb.groups.length === 2, `nested armor fixture has 2 groups (got ${rb.groups.length})`);
+    let outer = rb.groups[0], pod = rb.groups[1];
+    if (outer.cells.length < pod.cells.length) { const tmp = outer; outer = pod; pod = tmp; }
+    const passengers = rb.findPassengerGroups(outer);
+    assert(passengers.length === 1, `one cargo passenger (got ${passengers.length})`);
+    assert(pod.nestedArmor === true, 'cargo pod stamped nestedArmor');
+}
+
+{
+    // Nested rupture limit higher than bare thickness cap path
+    assert(NESTED_RUPTURE_MULT >= 1.5, `NESTED_RUPTURE_MULT strengthens inner shells (${NESTED_RUPTURE_MULT})`);
+    assert(NESTED_RUPTURE_CAP > 0.62, `NESTED_RUPTURE_CAP above outer cap (${NESTED_RUPTURE_CAP})`);
+    assert(NESTED_BLAST_FUSE_DELAY >= 60, `NESTED_BLAST_FUSE_DELAY lets pods travel (${NESTED_BLAST_FUSE_DELAY})`);
 }
 
 // === Results ===

@@ -506,7 +506,7 @@ export function loadTriforce(grid) {
     // BR green) with inward fuse stubs around a central burst charge. Main fuse
     // climbs the booster into the burst. Junction barrier stays cardboard (fuse
     // does not pierce a vent hole) so payload gas cannot dump out the nozzle —
-    // outer shell bursts, flings pods, blast lights their stubs → secondary pops.
+    // outer bursts, flings nestedArmor pods; engine delayed fuse wake → secondary pops.
     grid.clear();
 
     const cx = Math.floor(BUILD_GRID_WIDTH / 2);

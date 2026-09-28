@@ -42,6 +42,8 @@ export class RigidBodySystem {
                 angle: group.angle || 0,
                 omega: group.omega || 0,
                 fracAngle: group.fracAngle || 0,
+                nestedArmor: !!group.nestedArmor,
+                blastFuseDelay: group.blastFuseDelay,
             };
             for (const cell of group.cells) {
                 oldState.set(cell.y * w + cell.x, state);
@@ -78,6 +80,10 @@ export class RigidBodySystem {
                     group.angle = old.angle;
                     group.omega = old.omega;
                     group.fracAngle = old.fracAngle;
+                    if (old.nestedArmor) group.nestedArmor = true;
+                    if (old.blastFuseDelay !== undefined && old.blastFuseDelay !== null) {
+                        group.blastFuseDelay = old.blastFuseDelay;
+                    }
                     break;
                 }
             }
@@ -314,7 +320,13 @@ export class RigidBodySystem {
                     break;
                 }
             }
-            if (inside) passengers.push(other);
+            if (inside) {
+                // Inner cardboard rides as cargo and keeps nestedArmor after release
+                // so pods outlast the outer blast (heat/rupture resistance).
+                other.isCargo = true;
+                other.nestedArmor = true;
+                passengers.push(other);
+            }
         }
         return passengers;
     }

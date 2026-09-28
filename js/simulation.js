@@ -1,4 +1,4 @@
-import { MAT, HEAT_TRANSFER_RATE, FUSE_BURN_SPEED, FUSE_PROPAGATION_DELAY, POWDER_BURN_SPEED, RIGID_BODY_GRAVITY, SOFT_IMPULSE, PRESSURE_IMPULSE_SCALE, MAX_EJECT_IMPULSE, DEBRIS_IMPULSE_FACTOR, DEBRIS_GRAVITY, DEBRIS_DRAG_X, DEBRIS_DRAG_Y, DEBRIS_LIFETIME_MIN, DEBRIS_LIFETIME_MAX, DEBRIS_EARLY_HOLD_TICKS, CARDBOARD_IMPULSE_FALLOFF, DISINTEGRATE_IMPULSE, DISINTEGRATE_SOFT_SCALE, DISINTEGRATE_BASE_CHANCE, SPARKLE_EXPAND_REF_R, PARTICLE_SPARKLE, PARTICLE_DEBRIS, DEBRIS_PIECE_SQRT_SCALE, DEBRIS_PIECE_MIN, DEBRIS_PIECE_MAX } from './constants.js';
+import { MAT, HEAT_TRANSFER_RATE, FUSE_BURN_SPEED, FUSE_PROPAGATION_DELAY, POWDER_BURN_SPEED, RIGID_BODY_GRAVITY, SOFT_IMPULSE, PRESSURE_IMPULSE_SCALE, MAX_EJECT_IMPULSE, DEBRIS_IMPULSE_FACTOR, DEBRIS_GRAVITY, DEBRIS_DRAG_X, DEBRIS_DRAG_Y, DEBRIS_LIFETIME_MIN, DEBRIS_LIFETIME_MAX, DEBRIS_EARLY_HOLD_TICKS, CARDBOARD_IMPULSE_FALLOFF, DISINTEGRATE_IMPULSE, DISINTEGRATE_SOFT_SCALE, DISINTEGRATE_BASE_CHANCE, SPARKLE_EXPAND_REF_R, PARTICLE_SPARKLE, PARTICLE_DEBRIS, DEBRIS_PIECE_SQRT_SCALE, DEBRIS_PIECE_MIN, DEBRIS_PIECE_MAX, NESTED_HEAT_RESIST, NESTED_CARDBOARD_BURN_LIFE, NESTED_BLAST_FUSE_DELAY } from './constants.js';
 import { MATERIALS } from './materials.js';
 import { RigidBodySystem } from './rigidBody.js';
 import { PressureSystem } from './pressure.js';
@@ -101,6 +101,16 @@ export class Simulation {
                 this.grid.groupId[this.grid.index(cell.x, cell.y)] = group.id;
             }
         }
+
+        // Stamp nested/cargo armor before fire/pressure/blast so inner cardboard
+        // resists heat and rupture on the same tick the outer shell detonates.
+        for (const group of this.rigidBodies.groups) {
+            if (group.detonated) continue;
+            this.rigidBodies.findPassengerGroups(group);
+        }
+
+        // Nested blast fuse wake: after outer fling delay, light pod fuses once.
+        this._advanceNestedBlastFuses();
 
         // 3. Fire and combustion
         this.burstJustHappened = false;
@@ -252,7 +262,14 @@ export class Simulation {
                         if (nMatId === MAT.CARDBOARD && matId !== MAT.FIRE) continue;
 
                         const ri = (ny - minY) * w + nx;
-                        newTemp[ri] += temp * HEAT_TRANSFER_RATE * 0.1;
+                        let heatAmt = temp * HEAT_TRANSFER_RATE * 0.1;
+                        // Nested/cargo cardboard shrugs off fireball heat so pods
+                        // outlast the outer shell and burn through on fuse delay.
+                        if (nMatId === MAT.CARDBOARD) {
+                            const ng = this.rigidBodies.groups.find(g => g.id === grid.groupId[ni]);
+                            if (ng && ng.nestedArmor) heatAmt *= NESTED_HEAT_RESIST;
+                        }
+                        newTemp[ri] += heatAmt;
                     }
                 }
             }
@@ -376,7 +393,11 @@ export class Simulation {
         const grid = this.grid;
         grid.temperature[i] += MATERIALS[MAT.CARDBOARD].burnRate;
 
-        if (grid.lifetime[i] > 30) {
+        const gid = grid.groupId[i];
+        const group = this.rigidBodies.groups.find(g => g.id === gid);
+        const burnLife = (group && group.nestedArmor) ? NESTED_CARDBOARD_BURN_LIFE : 30;
+
+        if (grid.lifetime[i] > burnLife) {
             // Convert to fire so it can ignite adjacent fuse/powder
             grid.materialId[i] = MAT.FIRE;
             grid.temperature[i] = 10;
@@ -888,6 +909,13 @@ export class Simulation {
         const blastRadius = 70;
         const impulseScale = impulse * 3.6;
 
+        // Cargo nested inside the bursting shell: stamp armor and do not cook interiors.
+        // Outer detonation already lights external fuse stubs in the burst chamber;
+        // heat must burn through nested cardboard on the pod's own fuse delay.
+        const passengerIds = new Set(
+            this.rigidBodies.findPassengerGroups(sourceGroup).map(p => p.id)
+        );
+
         for (const other of this.rigidBodies.groups) {
             if (other.id === sourceGroup.id || other.detonated) continue;
             this.rigidBodies.recomputeMassProperties(other);
@@ -896,6 +924,9 @@ export class Simulation {
             const dy = other.comY - cy;
             const dist = Math.hypot(dx, dy) || 1;
             if (dist > blastRadius) continue;
+
+            if (passengerIds.has(other.id)) other.nestedArmor = true;
+            const armored = !!other.nestedArmor;
 
             const falloff = 1 / (1 + (dist / 22) ** 2);
             const mag = impulseScale * falloff;
@@ -917,8 +948,18 @@ export class Simulation {
                 other.omega += (side * 0.08 * mag) / Math.max(1, other.inertia);
             }
 
-            // Ignite fuse cells belonging to / enclosed by the nearby body
+            // Armored nested pods: do not cook interiors (that popped secondaries
+            // within one fuse delay). Schedule a delayed fuse wake so pods fly
+            // then burst on their own timer — chamber stubs do not ride along.
+            if (armored) {
+                if (other.blastFuseDelay === undefined || other.blastFuseDelay === null) {
+                    other.blastFuseDelay = NESTED_BLAST_FUSE_DELAY;
+                }
+                continue;
+            }
+
             const otherEnclosed = other.enclosedCells || this.rigidBodies.findEnclosedCells(other);
+
             const heatTargets = [...other.cells, ...otherEnclosed];
             for (const cell of heatTargets) {
                 const i = grid.index(cell.x, cell.y);
@@ -930,6 +971,30 @@ export class Simulation {
                     grid.temperature[i] = Math.max(grid.temperature[i], 0.5);
                 }
             }
+        }
+    }
+
+    // Countdown nested blast fuse delays; light pod fuses once when the timer hits 0.
+    _advanceNestedBlastFuses() {
+        const grid = this.grid;
+        for (const group of this.rigidBodies.groups) {
+            if (group.detonated) continue;
+            if (group.blastFuseDelay === undefined || group.blastFuseDelay === null) continue;
+            if (group.blastFuseDelay < 0) continue; // already fired
+            if (group.blastFuseDelay > 0) {
+                group.blastFuseDelay--;
+                continue;
+            }
+            // delay === 0 → light once
+            const enclosed = group.enclosedCells || this.rigidBodies.findEnclosedCells(group);
+            group.enclosedCells = enclosed;
+            for (const cell of [...group.cells, ...enclosed]) {
+                const i = grid.index(cell.x, cell.y);
+                if (grid.materialId[i] === MAT.FUSE) {
+                    grid.temperature[i] = Math.max(grid.temperature[i], 1.0);
+                }
+            }
+            group.blastFuseDelay = -1;
         }
     }
 

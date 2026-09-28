@@ -37,6 +37,16 @@ export const PRESSURE_FORCE_MULT = 200.0;
 export const RUPTURE_THICKNESS_MULT = 2.0;
 /** @deprecated use RUPTURE_THICKNESS_MULT; kept as alias for older notes */
 export const CARDBOARD_STRENGTH = RUPTURE_THICKNESS_MULT;
+// Nested / cargo cardboard: inner pods must outlast the outer shell blast, fly on
+// their own fuse delay, then burst. Engine-wide — not a Triforce-only hack.
+export const NESTED_RUPTURE_MULT = 2.0;       // ruptureLimit *= this (and higher cap)
+export const NESTED_RUPTURE_CAP = 0.92;       // vs outer cap 0.62
+export const NESTED_HEAT_RESIST = 0.28;       // heat fraction cardboard accepts when armored
+export const NESTED_CARDBOARD_BURN_LIFE = 70; // ticks before nested cardboard → fire (outer=30)
+// After outer blast flings nested pods, wait this many ticks before lighting their
+// fuses. External chamber stubs do not ride with the pods; a delayed wake is the
+// engine stand-in for fuse-burn delay so secondaries travel then pop on their own.
+export const NESTED_BLAST_FUSE_DELAY = 100;
 
 // Ejection impulse: soft ignition vs hard overpressure detonation
 // Speed scales with local pressure; not a fixed radial eject for everything.
