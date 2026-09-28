@@ -1,10 +1,12 @@
 import {
     MAT, PARTICLE_GRAVITY, PARTICLE_DRAG_X, PARTICLE_DRAG_Y,
-    DEBRIS_GRAVITY, DEBRIS_DRAG_X, DEBRIS_DRAG_Y,
+    DEBRIS_GRAVITY, DEBRIS_DRAG_X, DEBRIS_DRAG_Y, DEBRIS_DRAG_RESIST_MULT,
+    DEBRIS_LIFETIME_MIN, DEBRIS_LIFETIME_MAX,
     PARTICLE_SPARKLE, PARTICLE_DEBRIS,
     MAX_EJECT_IMPULSE, DEBRIS_IMPULSE_FACTOR,
     CARDBOARD_IMPULSE_FALLOFF, DISINTEGRATE_IMPULSE, DISINTEGRATE_SOFT_SCALE, DISINTEGRATE_BASE_CHANCE, TEAR_IMPULSE,
     SPARKLE_EXPAND_REF_R, DEBRIS_EARLY_HOLD_TICKS,
+    DEBRIS_PIECE_SQRT_SCALE, DEBRIS_PIECE_MIN, DEBRIS_PIECE_MAX,
     RUPTURE_THICKNESS_MULT, RIGID_BODY_GRAVITY,
     BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT,
 } from './constants.js';
@@ -17,6 +19,8 @@ import { Simulation } from './simulation.js';
 import { computeCircleCells, computeSquareCells, floodFill } from './tools.js';
 import { PREBUILTS, loadBottleRocket, loadBomb, loadDelayedFuse, loadTestRocket, loadStarBurst, loadStagedShells } from './prebuilts.js';
 import { serializeDesign, parseDesign, applyDesign, DESIGN_FORMAT_VERSION, AUTOSAVE_KEY, autosaveDesign, loadAutosavedDesign, clearAutosavedDesign } from './designIO.js';
+import { Camera } from './camera.js';
+import { EXPERIMENTAL_SKIP_PRESIM_ZOOM, DYNAMIC_ZOOM_TOP_FRAC, DYNAMIC_ZOOM_INITIAL_VIEW } from './constants.js';
 
 let passed = 0;
 let failed = 0;
@@ -918,15 +922,24 @@ console.log('--- Debris Persist After Detonation ---');
     }
     assert(sim.hasRuptured, 'Bomb ruptured for debris test');
     // Near-center cardboard may disintegrate (no visual); mid-range still tears into debris
-    assert(sim.disintegratedCount > 0 || debrisAtBurst >= 10,
+    assert(sim.disintegratedCount > 0 || debrisAtBurst >= 2,
         `Bomb should disintegrate and/or spawn debris (disintegrated=${sim.disintegratedCount}, debris=${debrisAtBurst})`);
-    assert(debrisAtBurst >= 5, `Bomb spawned some debris chunks (${debrisAtBurst})`);
+    assert(debrisAtBurst >= 2, `Bomb spawned some debris chunks (${debrisAtBurst})`);
+    assert(debrisAtBurst <= DEBRIS_PIECE_MAX + 4,
+        `Bomb debris is a handful of larger pieces not fine spray (${debrisAtBurst})`);
 
-    // Advance well past old ember lifetime (~55) — debris should still be alive
-    for (let i = 0; i < 100; i++) sim.tick();
-    let debrisLater = 0;
-    for (let j = 0; j < particles.count; j++) if (particles.kind[j] === 1) debrisLater++;
-    assert(debrisLater >= 3, `Debris persists after 100 ticks (${debrisLater} remaining)`);
+    // Half-lifetime debris: still alive mid-life, mostly gone after max life
+    assert(DEBRIS_LIFETIME_MAX <= 240, `debris lifetime halved (max=${DEBRIS_LIFETIME_MAX})`);
+    assert(DEBRIS_LIFETIME_MIN >= 100 && DEBRIS_LIFETIME_MIN <= 160,
+        `debris min life ~half prior 280 (min=${DEBRIS_LIFETIME_MIN})`);
+    for (let i = 0; i < 70; i++) sim.tick();
+    let debrisMid = 0;
+    for (let j = 0; j < particles.count; j++) if (particles.kind[j] === 1) debrisMid++;
+    assert(debrisMid >= 2, `Debris still alive mid-life after 70 ticks (${debrisMid} remaining)`);
+    for (let i = 0; i < 200; i++) sim.tick();
+    let debrisLate = 0;
+    for (let j = 0; j < particles.count; j++) if (particles.kind[j] === 1) debrisLate++;
+    assert(debrisLate === 0, `Debris faded by ~270 ticks after burst (remaining=${debrisLate})`);
 }
 
 // === Drawing Tools Tests ===
@@ -1176,27 +1189,43 @@ console.log('--- Engine Physics (synthetic shells) ---');
 }
 
 {
-    // Debris gravity matches sparkle gravity (same fall rate)
+    // Debris: same gravity, 2× air resistance vs sparkles → travels less far
     assert(Math.abs(DEBRIS_GRAVITY - PARTICLE_GRAVITY) < 1e-12, 'DEBRIS_GRAVITY equals PARTICLE_GRAVITY');
-    assert(Math.abs(DEBRIS_DRAG_Y - PARTICLE_DRAG_Y) < 1e-12, 'DEBRIS_DRAG_Y equals PARTICLE_DRAG_Y');
+    assert(DEBRIS_DRAG_RESIST_MULT === 2, 'debris air resistance multiplier is 2×');
+    const sparkleResistX = 1 - PARTICLE_DRAG_X;
+    const debrisResistX = 1 - DEBRIS_DRAG_X;
+    const sparkleResistY = 1 - PARTICLE_DRAG_Y;
+    const debrisResistY = 1 - DEBRIS_DRAG_Y;
+    assert(Math.abs(debrisResistX - 2 * sparkleResistX) < 1e-12, 'debris dragX resistance is 2× sparkle');
+    assert(Math.abs(debrisResistY - 2 * sparkleResistY) < 1e-12, 'debris dragY resistance is 2× sparkle');
+    assert(DEBRIS_DRAG_X < PARTICLE_DRAG_X, 'debris dragX stronger (lower retain) than sparkle');
+    assert(DEBRIS_DRAG_Y < PARTICLE_DRAG_Y, 'debris dragY stronger (lower retain) than sparkle');
 
     const ps = new ParticleSystem();
-    ps.add(10, 0, 0, 0, 255, 0, 0, 500, 2, false, {
+    const v0 = 5.0;
+    ps.add(10, 0, v0, 0, 255, 0, 0, 500, 2, false, {
         kind: PARTICLE_SPARKLE, gravity: PARTICLE_GRAVITY, dragX: PARTICLE_DRAG_X, dragY: PARTICLE_DRAG_Y,
     });
-    ps.add(20, 0, 0, 0, 139, 105, 20, 500, 2, false, {
+    ps.add(20, 0, v0, 0, 139, 105, 20, 500, 2, false, {
         kind: PARTICLE_DEBRIS, gravity: DEBRIS_GRAVITY, dragX: DEBRIS_DRAG_X, dragY: DEBRIS_DRAG_Y,
     });
-    for (let i = 0; i < 80; i++) ps.update();
-    // Find by kind (swap-remove may reorder)
-    let sy = null, dy = null, svy = null, dvy = null;
+    const N = 60;
+    for (let i = 0; i < N; i++) ps.update();
+    let sx = null, dx = null, svx = null, dvx = null;
     for (let j = 0; j < ps.count; j++) {
-        if (ps.kind[j] === PARTICLE_SPARKLE) { sy = ps.y[j]; svy = ps.vy[j]; }
-        if (ps.kind[j] === PARTICLE_DEBRIS) { dy = ps.y[j]; dvy = ps.vy[j]; }
+        if (ps.kind[j] === PARTICLE_SPARKLE) { sx = ps.x[j]; svx = ps.vx[j]; }
+        if (ps.kind[j] === PARTICLE_DEBRIS) { dx = ps.x[j]; dvx = ps.vx[j]; }
     }
-    assert(sy != null && dy != null, 'both sparkle and debris still alive');
-    assert(Math.abs(sy - dy) < 1e-6, `debris y matches sparkle y (sparkle=${sy}, debris=${dy})`);
-    assert(Math.abs(svy - dvy) < 1e-6, `debris vy matches sparkle vy (sparkle=${svy}, debris=${dvy})`);
+    assert(sx != null && dx != null, 'both sparkle and debris still alive');
+    // Characteristic travel ~halves with 2× resist: debris should lag sparkle horizontally
+    const dTravel = Math.abs(dx - 20), sTravel = Math.abs(sx - 10);
+    assert(dTravel < sTravel,
+        `debris travels less far than sparkle (debrisΔ=${dTravel.toFixed(2)} sparkleΔ=${sTravel.toFixed(2)})`);
+    // 2× resist → noticeably less coast; ~half characteristic distance asymptotically
+    assert(dTravel < sTravel * 0.95,
+        `debris travel reduced by stronger drag (ratio=${(dTravel/sTravel).toFixed(3)})`);
+    assert(Math.abs(dvx) < Math.abs(svx),
+        `debris vx decays faster (debris=${dvx.toFixed(3)} sparkle=${svx.toFixed(3)})`);
 }
 
 {
@@ -1278,7 +1307,7 @@ console.log('--- Engine Physics (synthetic shells) ---');
     assert(g.getMaterial(cx + 1, cy) === MAT.EMPTY, 'near cardboard cell removed');
     assert(g.getMaterial(cx, cy + 1) === MAT.EMPTY, 'near cardboard cell removed 2');
 
-    // Disintegrate = no debris visual near center
+    // Disintegrate = no debris visual near center (chunk CoMs sit on surviving walls)
     let nearDebrisVisual = 0;
     for (let j = 0; j < particles.count; j++) {
         if (particles.kind[j] !== PARTICLE_DEBRIS) continue;
@@ -1288,23 +1317,38 @@ console.log('--- Engine Physics (synthetic shells) ---');
     assert(nearDebrisVisual === 0,
         `disintegrated near-center produces no debris visual (found ${nearDebrisVisual})`);
 
-    // Far vs nearer tear debris eject speeds (spawn positions ≈ cell coords)
-    let midSpeeds = [], farSpeeds = [];
+    // Chunks (not fine spray): handful of larger pieces derived from shell size
+    let debrisChunks = 0;
+    let spinning = 0;
+    let speeds = [];
     for (let j = 0; j < particles.count; j++) {
         if (particles.kind[j] !== PARTICLE_DEBRIS) continue;
-        const d = Math.hypot(particles.x[j] - cx, particles.y[j] - cy);
-        const spd = Math.hypot(particles.vx[j], particles.vy[j]);
-        if (d >= 12 && d <= 18) midSpeeds.push(spd);
-        if (d >= 24 && d <= 36) farSpeeds.push(spd);
+        debrisChunks++;
+        speeds.push(Math.hypot(particles.vx[j], particles.vy[j]));
+        if (Math.abs(particles.omega[j]) > 1e-4) spinning++;
+        assert(particles.size[j] >= 2.0, `chunk size readable (size=${particles.size[j]})`);
     }
-    assert(midSpeeds.length > 0, `mid-distance debris spawned (${midSpeeds.length})`);
-    assert(farSpeeds.length > 0, `far-distance debris spawned (${farSpeeds.length})`);
-    const avg = arr => arr.reduce((a, b) => a + b, 0) / arr.length;
-    const midAvg = avg(midSpeeds);
-    const farAvg = avg(farSpeeds);
-    // Homologous debris spray: farther shards travel faster (like sparkles)
-    assert(farAvg > midAvg * 1.05,
-        `far cardboard travels farther than mid (far=${farAvg.toFixed(2)} mid=${midAvg.toFixed(2)})`);
+    assert(debrisChunks >= DEBRIS_PIECE_MIN, `spawned multiple debris chunks (${debrisChunks})`);
+    assert(debrisChunks <= DEBRIS_PIECE_MAX,
+        `debris is ~handful of pieces not fine spray (${debrisChunks} <= max ${DEBRIS_PIECE_MAX})`);
+    // Homologous field on chunk CoMs: speed correlates with distance from blast
+    let distSpeedPairs = [];
+    for (let j = 0; j < particles.count; j++) {
+        if (particles.kind[j] !== PARTICLE_DEBRIS) continue;
+        distSpeedPairs.push({
+            d: Math.hypot(particles.x[j] - cx, particles.y[j] - cy),
+            spd: Math.hypot(particles.vx[j], particles.vy[j]),
+        });
+    }
+    distSpeedPairs.sort((a, b) => a.d - b.d);
+    if (distSpeedPairs.length >= 4) {
+        const third = Math.max(1, Math.floor(distSpeedPairs.length / 3));
+        const nearAvg = distSpeedPairs.slice(0, third).reduce((s, p) => s + p.spd, 0) / third;
+        const farAvg = distSpeedPairs.slice(-third).reduce((s, p) => s + p.spd, 0) / third;
+        assert(farAvg > nearAvg * 1.02,
+            `outer chunks faster than inner (far=${farAvg.toFixed(2)} near=${nearAvg.toFixed(2)})`);
+    }
+    assert(spinning > 0, `blast imparts spin on some chunks (spinning=${spinning}/${debrisChunks})`);
 
     assert(DISINTEGRATE_IMPULSE > TEAR_IMPULSE, 'disintegrate threshold above tear threshold');
     assert(CARDBOARD_IMPULSE_FALLOFF > 0, 'falloff distance positive');
@@ -1318,6 +1362,89 @@ console.log('--- Engine Physics (synthetic shells) ---');
     assert(localAt(16) < DISINTEGRATE_IMPULSE && localAt(16) >= TEAR_IMPULSE, 'mid distance is tear band');
     assert(DEBRIS_IMPULSE_FACTOR >= 0.75, `debris eject push near sparkle strength (${DEBRIS_IMPULSE_FACTOR})`);
 }
+
+// === Debris Fragments + Blast Torque ===
+console.log('--- Debris Fragments + Blast Torque ---');
+
+{
+    // Piece count scales with shell size (sqrt), not a hardcoded 10
+    const sim = new Simulation(new Grid(20, 20), new ParticleSystem());
+    const small = sim._targetDebrisPieces(16, MAX_EJECT_IMPULSE);
+    const medium = sim._targetDebrisPieces(100, MAX_EJECT_IMPULSE);
+    const large = sim._targetDebrisPieces(400, MAX_EJECT_IMPULSE);
+    assert(small >= DEBRIS_PIECE_MIN && small < medium,
+        `small shell fewer pieces (small=${small} medium=${medium})`);
+    assert(medium < large, `large shell more pieces (medium=${medium} large=${large})`);
+    assert(medium >= 8 && medium <= 14,
+        `medium ~100-cell shell ≈10 pieces via sqrt (got ${medium})`);
+    assert(DEBRIS_PIECE_SQRT_SCALE > 0, 'piece scale derived, not hardcoded count');
+}
+
+{
+    // Off-center blast impulse on an asymmetric chunk → nonzero omega (τ = r × J)
+    const sim = new Simulation(new Grid(40, 40), new ParticleSystem());
+    // L-shaped fragment: mass away from blast asymmetrically
+    const cells = [];
+    for (let x = 20; x <= 28; x++) cells.push({ x, y: 10, dx: x + 0.5 - 15, dy: 10.5 - 15, dist: 0 });
+    for (let y = 11; y <= 18; y++) cells.push({ x: 28, y, dx: 28.5 - 15, dy: y + 0.5 - 15, dist: 0 });
+    for (const c of cells) c.dist = Math.hypot(c.dx, c.dy);
+
+    const before = sim.particles.count;
+    sim._spawnDebrisChunk(cells, 8.0, 0, 0, 0, 15, 15);
+    assert(sim.particles.count === before + 1, 'one chunk particle spawned');
+    const i = sim.particles.count - 1;
+    assert(sim.particles.kind[i] === PARTICLE_DEBRIS, 'spawned as debris');
+    assert(Math.abs(sim.particles.omega[i]) > 1e-3,
+        `asymmetric blast torque yields omega (ω=${sim.particles.omega[i]})`);
+    assert(sim.particles.size[i] > 4, `chunk size scales with mass (size=${sim.particles.size[i]})`);
+
+    // Symmetric ring about blast → near-zero net torque
+    const ring = [];
+    for (let a = 0; a < 8; a++) {
+        const ang = (a / 8) * Math.PI * 2;
+        const x = Math.round(20 + Math.cos(ang) * 6);
+        const y = Math.round(20 + Math.sin(ang) * 6);
+        ring.push({ x, y, dx: x + 0.5 - 20.5, dy: y + 0.5 - 20.5, dist: 6 });
+    }
+    sim._spawnDebrisChunk(ring, 8.0, 0, 0, 0, 20.5, 20.5);
+    const j = sim.particles.count - 1;
+    assert(Math.abs(sim.particles.omega[j]) < 0.15,
+        `symmetric chunk has little spin (ω=${sim.particles.omega[j]})`);
+}
+
+{
+    // Angular partition prefers sticking: connected survivors → few large pieces
+    const sim = new Simulation(new Grid(30, 30), new ParticleSystem());
+    const survivors = [];
+    // Solid 10×10 block of cardboard far from "blast" at origin of block
+    for (let y = 5; y < 15; y++) {
+        for (let x = 5; x < 15; x++) {
+            const dx = x + 0.5 - 10, dy = y + 0.5 - 10;
+            survivors.push({ x, y, dx, dy, dist: Math.hypot(dx, dy), localImpulse: 1 });
+        }
+    }
+    const frags = sim._partitionDebrisFragments(survivors, 10, 10, MAX_EJECT_IMPULSE);
+    const expected = sim._targetDebrisPieces(survivors.length, MAX_EJECT_IMPULSE);
+    assert(frags.length >= DEBRIS_PIECE_MIN, `partition yields multiple pieces (${frags.length})`);
+    assert(frags.length <= expected + 2,
+        `partition ≈ target pieces (got ${frags.length}, target ${expected})`);
+    const sizes = frags.map(f => f.length).sort((a, b) => a - b);
+    assert(sizes[0] >= 2, `pieces stick together (smallest=${sizes[0]}, not single flakes)`);
+    const total = sizes.reduce((a, b) => a + b, 0);
+    assert(total === survivors.length, 'all survivors assigned to a fragment');
+}
+
+{
+    // Debris omega integrates angle over time
+    const ps = new ParticleSystem();
+    ps.add(0, 0, 0, 0, 100, 80, 20, 200, 4, false, {
+        kind: PARTICLE_DEBRIS, angle: 0, omega: 0.1,
+        gravity: 0, dragX: 1, dragY: 1,
+    });
+    for (let i = 0; i < 10; i++) ps.update();
+    assert(ps.angle[0] > 0.5, `debris angle integrates omega (angle=${ps.angle[0]})`);
+}
+
 
 
 
@@ -2759,6 +2886,29 @@ console.log('--- Design Autosave localStorage ---');
 }
 
 
+
+
+// === Climb Zoom Camera (experimental skip-presim) ===
+console.log('--- Climb Zoom Camera ---');
+
+{
+    assert(typeof EXPERIMENTAL_SKIP_PRESIM_ZOOM === 'boolean', 'EXPERIMENTAL_SKIP_PRESIM_ZOOM is a boolean flag');
+    assert(DYNAMIC_ZOOM_TOP_FRAC > 0 && DYNAMIC_ZOOM_TOP_FRAC < 0.5, 'zoom trigger is top band of screen');
+    const cam = new Camera();
+    const groundY = 5000;
+    cam.setClimbZoomLaunchView(groundY, 800, 600);
+    assert(cam.climbZoom === true, 'climbZoom mode armed');
+    assert(cam.fixed === false, 'climbZoom is not fixed framing');
+    assert(cam.height >= DYNAMIC_ZOOM_INITIAL_VIEW * 0.8, `initial view close (h=${cam.height})`);
+    const h0 = cam.height;
+    // Shell near top of viewport → should zoom out
+    const topBandY = cam.y + cam.height * (DYNAMIC_ZOOM_TOP_FRAC * 0.5);
+    cam.updateClimbZoom(topBandY, 800, 600);
+    assert(cam.height > h0, `zoom out when shell near top (h0=${h0} h1=${cam.height})`);
+    // Design view clears the flag
+    cam.setDesignView(800, 600);
+    assert(cam.climbZoom === false, 'design view clears climbZoom');
+}
 
 // === Results ===
 console.log('');

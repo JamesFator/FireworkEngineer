@@ -27,6 +27,9 @@ export class ParticleSystem {
         // Hold ticks: particle stays put (no integrate) until hold reaches 0.
         // Used to delay debris so early burst frames are sparkle-dominated.
         this.hold = new Uint16Array(MAX_PARTICLES);
+        // Debris chunk orientation (radians) + spin from blast torque
+        this.angle = new Float32Array(MAX_PARTICLES);
+        this.omega = new Float32Array(MAX_PARTICLES);
         // Ground plane Y (LAUNCHER top). Particles stop here instead of falling through.
         // null = no ground collision (design / unit tests without a pad).
         this.groundY = null;
@@ -55,6 +58,8 @@ export class ParticleSystem {
         this.dragX[i] = opts.dragX != null ? opts.dragX : (legacy != null ? legacy : PARTICLE_DRAG_X);
         this.dragY[i] = opts.dragY != null ? opts.dragY : (legacy != null ? legacy : PARTICLE_DRAG_Y);
         this.hold[i] = opts.holdTicks != null ? opts.holdTicks : 0;
+        this.angle[i] = opts.angle != null ? opts.angle : 0;
+        this.omega[i] = opts.omega != null ? opts.omega : 0;
     }
 
     update() {
@@ -77,11 +82,18 @@ export class ParticleSystem {
                 this.x[i] += this.vx[i];
                 this.y[i] += this.vy[i];
 
+                // Integrate debris spin (light damping)
+                if (this.omega[i] !== 0) {
+                    this.angle[i] += this.omega[i];
+                    this.omega[i] *= 0.998;
+                }
+
                 // Collide with ground plane (LAUNCHER top) — debris/sparkles stop, don't fall through
                 if (groundY != null && this.y[i] >= groundY) {
                     this.y[i] = groundY;
                     if (this.vy[i] > 0) this.vy[i] = 0;
                     this.vx[i] *= 0.7; // ground friction
+                    this.omega[i] *= 0.5; // scrub spin on impact
                 }
             }
 
@@ -110,6 +122,8 @@ export class ParticleSystem {
                     this.dragX[i] = this.dragX[this.count];
                     this.dragY[i] = this.dragY[this.count];
                     this.hold[i] = this.hold[this.count];
+                    this.angle[i] = this.angle[this.count];
+                    this.omega[i] = this.omega[this.count];
                 }
             } else {
                 i++;

@@ -1,4 +1,4 @@
-import { BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT, LAUNCH_GRID_WIDTH, LAUNCH_GRID_HEIGHT } from './constants.js';
+import { BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT, LAUNCH_GRID_WIDTH, LAUNCH_GRID_HEIGHT, DYNAMIC_ZOOM_TOP_FRAC, DYNAMIC_ZOOM_INITIAL_VIEW, DYNAMIC_ZOOM_MAX_VIEW } from './constants.js';
 
 export class Camera {
     constructor() {
@@ -9,6 +9,10 @@ export class Camera {
         this.targetY = 0;
         this.groundY = 0;
         this.fixed = false;
+        // EXPERIMENTAL climb-zoom (used when EXPERIMENTAL_SKIP_PRESIM_ZOOM)
+        this.climbZoom = false;
+        this._canvasW = 0;
+        this._canvasH = 0;
         // Screen-space shake (pixels), decayed each frame
         this.shakeX = 0;
         this.shakeY = 0;
@@ -16,6 +20,7 @@ export class Camera {
     }
 
     setDesignView(canvasW, canvasH) {
+        this.climbZoom = false;
         this.shakeMag = 0;
         this.shakeX = 0;
         this.shakeY = 0;
@@ -53,6 +58,7 @@ export class Camera {
         this.y = groundY - Math.floor(viewSize * 0.95);
         this.targetY = this.y;
         this.fixed = false;
+        this.climbZoom = false;
         this.shakeMag = 0;
         this.shakeX = 0;
         this.shakeY = 0;
@@ -62,6 +68,7 @@ export class Camera {
     setFixedLaunchView(groundY, peakY, canvasW, canvasH) {
         this.groundY = groundY;
         this.fixed = true;
+        this.climbZoom = false;
         this.shakeMag = 0;
         this.shakeX = 0;
         this.shakeY = 0;
@@ -110,6 +117,77 @@ export class Camera {
         this.shakeX = (Math.random() - 0.5) * 2 * this.shakeMag;
         this.shakeY = (Math.random() - 0.5) * 2 * this.shakeMag;
         this.shakeMag *= 0.88;
+    }
+
+
+    // --- EXPERIMENTAL climb-zoom camera (pair with EXPERIMENTAL_SKIP_PRESIM_ZOOM) ---
+    // Close pad view at launch; zooms out when the shell nears the top of the screen.
+    // Disable via the constants flag to restore pre-sim + setFixedLaunchView.
+    setClimbZoomLaunchView(groundY, canvasW, canvasH) {
+        this.groundY = groundY;
+        this.fixed = false;
+        this.climbZoom = true;
+        this._canvasW = canvasW || 1;
+        this._canvasH = canvasH || 1;
+        this.shakeMag = 0;
+        this.shakeX = 0;
+        this.shakeY = 0;
+
+        const aspect = this._canvasW / Math.max(1, this._canvasH);
+        let viewH = DYNAMIC_ZOOM_INITIAL_VIEW;
+        let viewW = Math.ceil(viewH * aspect);
+        // Prefer at least grid width so the pad isn't cropped oddly
+        if (viewW < LAUNCH_GRID_WIDTH) {
+            viewW = LAUNCH_GRID_WIDTH;
+            viewH = Math.ceil(viewW / aspect);
+        }
+        this.height = viewH;
+        this.width = viewW;
+        this.x = Math.floor((LAUNCH_GRID_WIDTH - viewW) / 2);
+        // Ground near bottom (~92% down the view)
+        this.y = groundY - Math.floor(viewH * 0.92);
+        this.targetY = this.y;
+    }
+
+    // Track shell + zoom out when it enters the top DYNAMIC_ZOOM_TOP_FRAC of the screen.
+    // Does not alter physics — viewport only. highestY is world Y (smaller = higher).
+    updateClimbZoom(highestY, canvasW, canvasH) {
+        if (!this.climbZoom) return;
+        if (canvasW > 0) this._canvasW = canvasW;
+        if (canvasH > 0) this._canvasH = canvasH;
+
+        const aspect = this._canvasW / Math.max(1, this._canvasH);
+        const top = this.y;
+        const fracFromTop = (highestY - top) / Math.max(1, this.height);
+
+        // Zoom out while shell is in the top band (~80% of the way up the screen)
+        if (fracFromTop < DYNAMIC_ZOOM_TOP_FRAC && this.height < DYNAMIC_ZOOM_MAX_VIEW) {
+            // Grow view so shell sits near the trigger band; keep ground in frame
+            const desiredShellFrac = DYNAMIC_ZOOM_TOP_FRAC + 0.08; // nudge below trigger
+            const groundMargin = 0.06;
+            // height such that: shell at desiredShellFrac, ground near bottom
+            const spanShellToGround = this.groundY - highestY;
+            let newH = Math.ceil(spanShellToGround / Math.max(0.15, (1 - groundMargin - desiredShellFrac)));
+            newH = Math.max(this.height + 8, newH); // always grow a bit when triggered
+            newH = Math.min(DYNAMIC_ZOOM_MAX_VIEW, newH);
+            const newW = Math.ceil(newH * aspect);
+            this.height = newH;
+            this.width = newW;
+            this.x = Math.floor((LAUNCH_GRID_WIDTH - newW) / 2);
+            // Place ground near bottom
+            this.y = this.groundY - Math.floor(newH * (1 - groundMargin));
+            this.targetY = this.y;
+        }
+
+        // Also track upward within the (possibly expanded) view — shell in upper third
+        const desiredY = highestY - Math.floor(this.height * 0.35);
+        if (desiredY < this.targetY) {
+            this.targetY = desiredY;
+        }
+        // Don't scroll below showing the ground
+        const maxY = this.groundY - Math.floor(this.height * 0.92);
+        if (this.targetY > maxY) this.targetY = maxY;
+        this.y += (this.targetY - this.y) * 0.1;
     }
 
     getViewport() {

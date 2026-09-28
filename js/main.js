@@ -1,4 +1,4 @@
-import { BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT, LAUNCH_GRID_WIDTH, LAUNCH_GRID_HEIGHT, PRESIM_GRID_HEIGHT, PHASE_DESIGN, PHASE_LAUNCH, MAT, RIGID_BODY_GRAVITY, MAX_EJECT_IMPULSE, PARTICLE_GRAVITY } from './constants.js';
+import { BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT, LAUNCH_GRID_WIDTH, LAUNCH_GRID_HEIGHT, PRESIM_GRID_HEIGHT, PHASE_DESIGN, PHASE_LAUNCH, MAT, RIGID_BODY_GRAVITY, MAX_EJECT_IMPULSE, PARTICLE_GRAVITY, EXPERIMENTAL_SKIP_PRESIM_ZOOM } from './constants.js';
 import { Grid } from './grid.js';
 import { Renderer } from './renderer.js';
 import { Camera } from './camera.js';
@@ -93,8 +93,8 @@ class Game {
 
     togglePhase() {
         if (this.phase === PHASE_DESIGN) {
-            // Show spinner, then defer launch so the DOM can repaint
-            this.ui.launchBtn.textContent = 'Simulating';
+            // Defer so DOM can repaint; label reflects whether pre-sim runs
+            this.ui.launchBtn.textContent = EXPERIMENTAL_SKIP_PRESIM_ZOOM ? 'Launching…' : 'Simulating';
             this.ui.launchBtn.classList.add('simulating');
             setTimeout(() => this.startLaunch(), 20);
         } else {
@@ -276,13 +276,20 @@ class Game {
     }
 
     startLaunch() {
-        // Pre-simulate to determine camera framing and optimal grid height
-        const presim = this.preSimulate();
-
-        // Use pre-sim result to size the real grid (avoids wasteful 25000-tall grid)
-        const launchHeight = presim
-            ? Math.min(LAUNCH_GRID_HEIGHT, Math.ceil(presim.totalHeight * 1.3) + 200)
-            : LAUNCH_GRID_HEIGHT;
+        // EXPERIMENTAL_SKIP_PRESIM_ZOOM: skip headless pre-sim, launch immediately with
+        // a close climb-zoom camera. Flip the flag in constants.js to restore classic path.
+        let presim = null;
+        let launchHeight;
+        if (EXPERIMENTAL_SKIP_PRESIM_ZOOM) {
+            // Tall world so high rockets aren't clipped; active-region scan keeps it cheap
+            launchHeight = LAUNCH_GRID_HEIGHT;
+        } else {
+            // Classic: pre-simulate to determine camera framing and optimal grid height
+            presim = this.preSimulate();
+            launchHeight = presim
+                ? Math.min(LAUNCH_GRID_HEIGHT, Math.ceil(presim.totalHeight * 1.3) + 200)
+                : LAUNCH_GRID_HEIGHT;
+        }
 
         const result = this.buildLaunchWorld(launchHeight);
         if (!result) {
@@ -301,8 +308,10 @@ class Game {
         this.flight = this._emptyFlight();
         this.ui.hideHud();
 
-        // Set camera: fixed view if pre-sim succeeded, otherwise tracking view
-        if (presim && presim.totalHeight > 100) {
+        if (EXPERIMENTAL_SKIP_PRESIM_ZOOM) {
+            this.camera.setClimbZoomLaunchView(this.groundY, this.canvas.width, this.canvas.height);
+        } else if (presim && presim.totalHeight > 100) {
+            // Classic: fixed view spanning ground → predicted peak
             const realGroundY = this.groundY;
             const peakY = realGroundY - presim.totalHeight;
             this.camera.setFixedLaunchView(realGroundY, peakY, this.canvas.width, this.canvas.height);
@@ -332,7 +341,7 @@ class Game {
             this.resetToDesign();
         }
         // Small defer so UI settles, then launch
-        this.ui.launchBtn.textContent = 'Simulating';
+        this.ui.launchBtn.textContent = EXPERIMENTAL_SKIP_PRESIM_ZOOM ? 'Launching…' : 'Simulating';
         this.ui.launchBtn.classList.add('simulating');
         setTimeout(() => this.startLaunch(), 20);
     }
@@ -416,8 +425,21 @@ class Game {
                 }
                 this._updateFlightStats();
 
-                // Camera tracks the highest rigid body group (unless fixed)
-                if (!this.camera.fixed) {
+                // Camera: climb-zoom (experimental) or track highest body (unless fixed)
+                if (this.camera.climbZoom) {
+                    let highestY = this.groundY;
+                    for (const group of this.simulation.rigidBodies.groups) {
+                        for (const cell of group.cells) {
+                            if (cell.y < highestY) highestY = cell.y;
+                        }
+                    }
+                    for (let j = 0; j < this.particles.count; j++) {
+                        if (this.particles.y[j] < highestY) highestY = this.particles.y[j];
+                    }
+                    if (highestY < this.groundY) {
+                        this.camera.updateClimbZoom(highestY, this.canvas.width, this.canvas.height);
+                    }
+                } else if (!this.camera.fixed) {
                     const groups = this.simulation.rigidBodies.groups;
                     let highestY = this.groundY;
                     for (const group of groups) {

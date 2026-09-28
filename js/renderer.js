@@ -449,6 +449,7 @@ export class Renderer {
         const sizeArr = particles.size;
         const rArr = particles.r, gArr = particles.g, bArr = particles.b;
 
+        const angleArr = particles.angle;
         for (let i = 0; i < count; i++) {
             if (kind[i] !== PARTICLE_DEBRIS) continue;
             const px = (pxArr[i] - vx) * scaleX;
@@ -462,12 +463,17 @@ export class Renderer {
 
             const w = size * (0.9 + (i % 3) * 0.15);
             const h = size * (0.7 + ((i + 1) % 3) * 0.2);
+            const ang = angleArr ? angleArr[i] : 0;
+            ctx.save();
+            ctx.translate(px, py);
+            if (ang) ctx.rotate(ang);
             ctx.fillStyle = this._rgba(r, g, b, alpha);
-            ctx.fillRect(px - w / 2, py - h / 2, w, h);
+            ctx.fillRect(-w / 2, -h / 2, w, h);
             if (!fast) {
                 ctx.fillStyle = this._rgba((r * 0.55) | 0, (g * 0.55) | 0, (b * 0.55) | 0, alpha * 0.7);
-                ctx.fillRect(px - w / 2, py + h / 2 - Math.max(1, h * 0.25), w, Math.max(1, h * 0.25));
+                ctx.fillRect(-w / 2, h / 2 - Math.max(1, h * 0.25), w, Math.max(1, h * 0.25));
             }
+            ctx.restore();
         }
 
         // ---- Sparkles: additive glow ----

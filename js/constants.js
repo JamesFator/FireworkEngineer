@@ -58,9 +58,9 @@ export const DISINTEGRATE_IMPULSE = 4.0;     // >= → remove cell, no particle/
 // Keep MOST mid/far cardboard as torn solid debris that spreads; only vaporize near blast.
 export const DISINTEGRATE_SOFT_SCALE = 3.8;
 // Modest floor — leftover should look like sprayed shards, not empty shell silhouette.
-export const DISINTEGRATE_BASE_CHANCE = 0.22;
+export const DISINTEGRATE_BASE_CHANCE = 0.12; // lower soft vaporize → more cells stick into chunks
 export const TEAR_IMPULSE = 0.35;            // reference: below still removes as weak debris
-export const DEBRIS_SECONDARY_FLAKE_CHANCE = 0.06; // rare extra shards (was 0.12)
+export const DEBRIS_SECONDARY_FLAKE_CHANCE = 0; // no fine flake spray — prefer larger chunks
 
 export const SPARKLE_LIFETIME = 90;
 export const PARTICLE_GRAVITY = 0.05;
@@ -69,16 +69,37 @@ export const PARTICLE_DRAG_X = 0.995;
 export const PARTICLE_DRAG_Y = 0.98;
 // Legacy alias (vertical drag) for any older call sites
 export const PARTICLE_DRAG = PARTICLE_DRAG_Y;
-// Debris matches sparkle gravity + drag so they fall together
+// Debris: same gravity as sparkles, but 2× air resistance so cardboard travels ~half as far
 export const DEBRIS_GRAVITY = PARTICLE_GRAVITY;
-export const DEBRIS_DRAG_X = PARTICLE_DRAG_X;
-export const DEBRIS_DRAG_Y = PARTICLE_DRAG_Y;
+export const DEBRIS_DRAG_RESIST_MULT = 2;
+export const DEBRIS_DRAG_X = 1 - DEBRIS_DRAG_RESIST_MULT * (1 - PARTICLE_DRAG_X); // 0.99
+export const DEBRIS_DRAG_Y = 1 - DEBRIS_DRAG_RESIST_MULT * (1 - PARTICLE_DRAG_Y); // 0.96
 export const DEBRIS_DRAG = DEBRIS_DRAG_Y;
-export const DEBRIS_LIFETIME_MIN = 280;
-export const DEBRIS_LIFETIME_MAX = 480;
+// Cardboard debris fades twice as fast as before (half lifetime)
+export const DEBRIS_LIFETIME_MIN = 140;
+export const DEBRIS_LIFETIME_MAX = 240;
+// Fragmentation: piece count ≈ sqrt(survivingCells) (≈10 for a 100-cell shell).
+// Scale with shell size / blast — never hardcode a fixed piece count.
+export const DEBRIS_PIECE_SQRT_SCALE = 1.0;
+export const DEBRIS_PIECE_MIN = 2;
+export const DEBRIS_PIECE_MAX = 24;
 
 // Pre-simulation grid (shorter for speed — shell velocity is extrapolated)
 export const PRESIM_GRID_HEIGHT = 6000;
+
+// =============================================================================
+// EXPERIMENTAL: skip pre-sim; launch immediately with a close camera that zooms
+// out as the shell nears the top of the screen (~80% up → start zooming).
+// Set to false to restore classic pre-sim + fixed full-trajectory framing.
+// Easy revert: flip this one flag (camera climb-zoom helpers can stay unused).
+// =============================================================================
+export const EXPERIMENTAL_SKIP_PRESIM_ZOOM = true;
+/** Screen fraction from top: when shell is above this, zoom out (0.20 = top 20%). */
+export const DYNAMIC_ZOOM_TOP_FRAC = 0.20;
+/** Initial climb-view height in cells (close pad view before zoom-out). */
+export const DYNAMIC_ZOOM_INITIAL_VIEW = 420;
+/** Max viewport height while zooming out (cells). */
+export const DYNAMIC_ZOOM_MAX_VIEW = 8000;
 
 // Game phases
 export const PHASE_DESIGN = 'design';

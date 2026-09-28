@@ -1,4 +1,4 @@
-import { MAT, HEAT_TRANSFER_RATE, FUSE_BURN_SPEED, FUSE_PROPAGATION_DELAY, POWDER_BURN_SPEED, RIGID_BODY_GRAVITY, SOFT_IMPULSE, PRESSURE_IMPULSE_SCALE, MAX_EJECT_IMPULSE, DEBRIS_IMPULSE_FACTOR, DEBRIS_GRAVITY, DEBRIS_DRAG_X, DEBRIS_DRAG_Y, DEBRIS_LIFETIME_MIN, DEBRIS_LIFETIME_MAX, DEBRIS_EARLY_HOLD_TICKS, CARDBOARD_IMPULSE_FALLOFF, DISINTEGRATE_IMPULSE, DISINTEGRATE_SOFT_SCALE, DISINTEGRATE_BASE_CHANCE, TEAR_IMPULSE, DEBRIS_SECONDARY_FLAKE_CHANCE, SPARKLE_EXPAND_REF_R, PARTICLE_SPARKLE, PARTICLE_DEBRIS } from './constants.js';
+import { MAT, HEAT_TRANSFER_RATE, FUSE_BURN_SPEED, FUSE_PROPAGATION_DELAY, POWDER_BURN_SPEED, RIGID_BODY_GRAVITY, SOFT_IMPULSE, PRESSURE_IMPULSE_SCALE, MAX_EJECT_IMPULSE, DEBRIS_IMPULSE_FACTOR, DEBRIS_GRAVITY, DEBRIS_DRAG_X, DEBRIS_DRAG_Y, DEBRIS_LIFETIME_MIN, DEBRIS_LIFETIME_MAX, DEBRIS_EARLY_HOLD_TICKS, CARDBOARD_IMPULSE_FALLOFF, DISINTEGRATE_IMPULSE, DISINTEGRATE_SOFT_SCALE, DISINTEGRATE_BASE_CHANCE, SPARKLE_EXPAND_REF_R, PARTICLE_SPARKLE, PARTICLE_DEBRIS, DEBRIS_PIECE_SQRT_SCALE, DEBRIS_PIECE_MIN, DEBRIS_PIECE_MAX } from './constants.js';
 import { MATERIALS } from './materials.js';
 import { RigidBodySystem } from './rigidBody.js';
 import { PressureSystem } from './pressure.js';
@@ -568,6 +568,178 @@ export class Simulation {
         };
     }
 
+
+    // Target fragment count from surviving shell size + blast intensity.
+    // ~sqrt(N): small shells fewer pieces, big shells more (≈10 at N=100).
+    _targetDebrisPieces(survivingCount, impulse) {
+        if (survivingCount <= 0) return 0;
+        if (survivingCount === 1) return 1;
+        const blastFactor = 0.85 + 0.3 * Math.min(1, impulse / MAX_EJECT_IMPULSE);
+        const n = Math.round(Math.sqrt(survivingCount) * DEBRIS_PIECE_SQRT_SCALE * blastFactor);
+        return Math.max(DEBRIS_PIECE_MIN, Math.min(DEBRIS_PIECE_MAX, Math.min(survivingCount, n)));
+    }
+
+    // Partition surviving cardboard into connected chunks via angular seeds +
+    // multi-source BFS (prefers sticking together; piece count from shell size).
+    _partitionDebrisFragments(survivors, blastCx, blastCy, impulse) {
+        const n = survivors.length;
+        if (n === 0) return [];
+        const target = this._targetDebrisPieces(n, impulse);
+        if (target <= 1 || n <= target) {
+            // Tiny leftover — one piece per cell or a single clump
+            if (n <= target) return survivors.map(c => [c]);
+            return [survivors];
+        }
+
+        // Index survivors for neighbor lookup
+        const keyOf = (x, y) => y * 65536 + x;
+        const byKey = new Map();
+        for (let i = 0; i < n; i++) byKey.set(keyOf(survivors[i].x, survivors[i].y), i);
+
+        // Angular seeds evenly spaced around blast center
+        const withAngle = survivors.map((c, i) => ({
+            i, a: Math.atan2(c.dy, c.dx), r: c.dist || 0,
+        }));
+        withAngle.sort((u, v) => u.a - v.a);
+
+        const seeds = [];
+        const used = new Set();
+        for (let s = 0; s < target; s++) {
+            const ideal = -Math.PI + ((s + 0.5) / target) * Math.PI * 2;
+            let best = -1, bestDiff = Infinity;
+            for (const w of withAngle) {
+                if (used.has(w.i)) continue;
+                let d = Math.abs(w.a - ideal);
+                if (d > Math.PI) d = Math.PI * 2 - d;
+                // Prefer mid-radius cells as seeds (more stable chunks)
+                const score = d + 0.002 * Math.abs(w.r - 8);
+                if (score < bestDiff) { bestDiff = score; best = w.i; }
+            }
+            if (best < 0) break;
+            used.add(best);
+            seeds.push(best);
+        }
+        if (seeds.length === 0) return [survivors];
+
+        // Multi-source BFS: each cell joins nearest seed by grid connectivity
+        const owner = new Int32Array(n).fill(-1);
+        const queue = [];
+        for (let si = 0; si < seeds.length; si++) {
+            const idx = seeds[si];
+            owner[idx] = si;
+            queue.push(idx);
+        }
+        const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        let qh = 0;
+        while (qh < queue.length) {
+            const cur = queue[qh++];
+            const c = survivors[cur];
+            const oi = owner[cur];
+            for (const [dx, dy] of dirs) {
+                const ni = byKey.get(keyOf(c.x + dx, c.y + dy));
+                if (ni == null || owner[ni] !== -1) continue;
+                owner[ni] = oi;
+                queue.push(ni);
+            }
+        }
+
+        // Orphans (disconnected from all seeds) — attach by nearest Euclidean seed
+        for (let i = 0; i < n; i++) {
+            if (owner[i] !== -1) continue;
+            let best = 0, bestD = Infinity;
+            for (let si = 0; si < seeds.length; si++) {
+                const s = survivors[seeds[si]];
+                const d = Math.hypot(survivors[i].x - s.x, survivors[i].y - s.y);
+                if (d < bestD) { bestD = d; best = si; }
+            }
+            owner[i] = best;
+        }
+
+        const frags = Array.from({ length: seeds.length }, () => []);
+        for (let i = 0; i < n; i++) frags[owner[i]].push(survivors[i]);
+        return frags.filter(f => f.length > 0);
+    }
+
+    // Spawn one debris particle for a fragment: CoM kinematics + blast torque → ω.
+    _spawnDebrisChunk(cells, debrisImpulse, groupVelX, groupVelY, groupOmega, blastCx, blastCy) {
+        const mass = cells.length;
+        if (mass === 0) return;
+
+        let sumX = 0, sumY = 0;
+        for (const c of cells) {
+            sumX += c.x + 0.5;
+            sumY += c.y + 0.5;
+        }
+        const comX = sumX / mass;
+        const comY = sumY / mass;
+
+        let I = 0;
+        for (const c of cells) {
+            const rx = c.x + 0.5 - comX;
+            const ry = c.y + 0.5 - comY;
+            I += rx * rx + ry * ry;
+        }
+        I = Math.max(I, mass * 0.5);
+
+        // Per-cell blast impulse: radial from blast center with distance falloff.
+        // Homologous k·r alone is curl-free about any CoM (zero torque); falloff makes
+        // the near face of a chunk get a harder shove → real τ = Σ r×J → ω.
+        // Linear: V = groupVel + (Σ J)/M + ω_shell×r_com
+        // Angular: L = Σ r×J about fragment CoM → ω = groupOmega + L/I
+        let jxSum = 0, jySum = 0, angImpulse = 0;
+        const refR = SPARKLE_EXPAND_REF_R * 1.12;
+        const k = debrisImpulse / refR;
+        for (const c of cells) {
+            const dx = c.x + 0.5 - blastCx;
+            const dy = c.y + 0.5 - blastCy;
+            const dist = Math.hypot(dx, dy) || 1;
+            const falloff = 1 / (1 + (dist / CARDBOARD_IMPULSE_FALLOFF) ** 2);
+            // Mix homologous expand with falloff-weighted radial shove
+            const jx = dx * k * (0.55 + 0.45 * falloff);
+            const jy = dy * k * (0.55 + 0.45 * falloff);
+            jxSum += jx;
+            jySum += jy;
+            const rx = c.x + 0.5 - comX;
+            const ry = c.y + 0.5 - comY;
+            angImpulse += rx * jy - ry * jx; // τ Δt = r × J
+        }
+
+        const rcx = comX - blastCx;
+        const rcy = comY - blastCy;
+        const vx = jxSum / mass + groupVelX + (-groupOmega * rcy);
+        const vy = jySum / mass + groupVelY + (groupOmega * rcx);
+        const omega = groupOmega + angImpulse / I;
+
+        const shade = 0.55 + Math.random() * 0.3;
+        const br = Math.floor(120 * shade);
+        const bg = Math.floor(90 * shade);
+        const bb = Math.floor(18 * shade);
+        const lit = Math.random() < 0.12;
+        const life = DEBRIS_LIFETIME_MIN + Math.floor(Math.random() * (DEBRIS_LIFETIME_MAX - DEBRIS_LIFETIME_MIN));
+        // Visual size scales with chunk mass (readable larger pieces)
+        const size = 2.2 + Math.sqrt(mass) * 1.35;
+
+        this.particles.add(
+            comX, comY,
+            vx, vy,
+            lit ? Math.min(255, br + 50) : br,
+            lit ? Math.min(255, bg + 20) : bg,
+            lit ? Math.min(255, bb + 8) : bb,
+            life,
+            size,
+            false,
+            {
+                kind: PARTICLE_DEBRIS,
+                gravity: DEBRIS_GRAVITY,
+                dragX: DEBRIS_DRAG_X,
+                dragY: DEBRIS_DRAG_Y,
+                holdTicks: DEBRIS_EARLY_HOLD_TICKS,
+                angle: Math.random() * Math.PI * 2,
+                omega,
+            }
+        );
+    }
+
     detonateGroups() {
         const grid = this.grid;
 
@@ -590,8 +762,10 @@ export class Simulation {
             // erase the whole shell — leftover mid/far walls stay as torn solid.
             const vaporizeImpulse = impulse * 0.5;
 
-            // Cardboard: near-blast vaporize; residual mid/far tear into solid shards that
-            // spray outward like sparkles (homologous push + shell vel) — not just delete more.
+            // Cardboard: near-blast vaporize; survivors stick into larger connected
+            // chunks (~sqrt(N) pieces). Each chunk gets CoM velocity + spin from
+            // blast impulse torque about its own CoM (engine-correct rigid debris).
+            const survivors = [];
             for (const cell of group.cells) {
                 const i = grid.index(cell.x, cell.y);
                 if (grid.materialId[i] !== MAT.CARDBOARD) continue;
@@ -602,11 +776,10 @@ export class Simulation {
                 const falloff = 1 / (1 + (dist / CARDBOARD_IMPULSE_FALLOFF) ** 2);
                 const localImpulse = vaporizeImpulse * falloff;
 
-                // Hard vaporize near blast; modest soft chance elsewhere (capped) so
-                // most cardboard becomes residual torn solid that sprays outward.
+                // Hard vaporize near blast; modest soft chance elsewhere (capped).
                 const softP = Math.min(
-                    0.35,
-                    DISINTEGRATE_BASE_CHANCE + 0.25 * localImpulse / (localImpulse + DISINTEGRATE_SOFT_SCALE)
+                    0.22,
+                    DISINTEGRATE_BASE_CHANCE + 0.2 * localImpulse / (localImpulse + DISINTEGRATE_SOFT_SCALE)
                 );
                 if (localImpulse >= DISINTEGRATE_IMPULSE || Math.random() < softP) {
                     grid.materialId[i] = MAT.EMPTY;
@@ -619,62 +792,12 @@ export class Simulation {
                 grid.materialId[i] = MAT.EMPTY;
                 grid.temperature[i] = 0;
                 grid.groupId[i] = -1;
+                survivors.push({ x: cell.x, y: cell.y, dx, dy, dist, localImpulse });
+            }
 
-                // Homologous outward spray (like sparkles) so debris travels farther
-                const { vx, vy } = this._debrisEjectVelocity(
-                    dx, dy, debrisImpulse, groupVelX, groupVelY, groupOmega
-                );
-
-                const shade = 0.55 + Math.random() * 0.3;
-                const br = Math.floor(120 * shade);
-                const bg = Math.floor(90 * shade);
-                const bb = Math.floor(18 * shade);
-                const lit = Math.random() < 0.12;
-                const life = DEBRIS_LIFETIME_MIN + Math.floor(Math.random() * (DEBRIS_LIFETIME_MAX - DEBRIS_LIFETIME_MIN));
-
-                this.particles.add(
-                    cell.x, cell.y,
-                    vx, vy,
-                    lit ? Math.min(255, br + 50) : br,
-                    lit ? Math.min(255, bg + 20) : bg,
-                    lit ? Math.min(255, bb + 8) : bb,
-                    life,
-                    1.8 + Math.random() * 2.2, // solid torn chunk (readable shard)
-                    false,
-                    {
-                        kind: PARTICLE_DEBRIS,
-                        gravity: DEBRIS_GRAVITY,
-                        dragX: DEBRIS_DRAG_X,
-                        dragY: DEBRIS_DRAG_Y,
-                        holdTicks: DEBRIS_EARLY_HOLD_TICKS,
-                    }
-                );
-
-                // Rare secondary flakes — inherit same homologous spray
-                if (localImpulse > TEAR_IMPULSE * 2 && Math.random() < DEBRIS_SECONDARY_FLAKE_CHANCE) {
-                    const { vx: vx2, vy: vy2 } = this._debrisEjectVelocity(
-                        dx + (Math.random() - 0.5) * 0.5,
-                        dy + (Math.random() - 0.5) * 0.5,
-                        debrisImpulse * 0.7,
-                        groupVelX, groupVelY, groupOmega
-                    );
-                    this.particles.add(
-                        cell.x + (Math.random() - 0.5) * 0.5,
-                        cell.y + (Math.random() - 0.5) * 0.5,
-                        vx2, vy2,
-                        Math.floor(br * 0.85), Math.floor(bg * 0.85), Math.floor(bb * 0.85),
-                        life * 0.8,
-                        1.2 + Math.random() * 1.4,
-                        false,
-                        {
-                            kind: PARTICLE_DEBRIS,
-                            gravity: DEBRIS_GRAVITY,
-                            dragX: DEBRIS_DRAG_X,
-                            dragY: DEBRIS_DRAG_Y,
-                            holdTicks: DEBRIS_EARLY_HOLD_TICKS,
-                        }
-                    );
-                }
+            const fragments = this._partitionDebrisFragments(survivors, cx, cy, impulse);
+            for (const frag of fragments) {
+                this._spawnDebrisChunk(frag, debrisImpulse, groupVelX, groupVelY, groupOmega, cx, cy);
             }
 
             // Pattern-preserving sparkle eject: true cell positions → coherent radial + ω×r
