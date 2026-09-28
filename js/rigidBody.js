@@ -332,30 +332,50 @@ export class RigidBodySystem {
     }
 
     // Move a rigid body group by integer steps (dx, dy)
-    // World-bottom nozzle gap → virtual wall keys (so open tubes keep an interior)
+    // Exterior face nozzle gap → virtual wall keys (so open tubes keep an interior).
+    // Mirrors PressureSystem.detectNozzleExteriorFaces: gap on any AABB face.
     nozzleVirtualWalls(group) {
         const grid = this.grid;
-        let maxY = -1;
-        for (const cell of group.cells) if (cell.y > maxY) maxY = cell.y;
-        if (maxY < 0) return null;
-        const bottomXs = new Set();
-        let minX = grid.width, maxX = 0;
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
         for (const cell of group.cells) {
-            if (cell.y === maxY) {
-                bottomXs.add(cell.x);
-                if (cell.x < minX) minX = cell.x;
-                if (cell.x > maxX) maxX = cell.x;
-            }
+            if (cell.x < minX) minX = cell.x;
+            if (cell.x > maxX) maxX = cell.x;
+            if (cell.y < minY) minY = cell.y;
+            if (cell.y > maxY) maxY = cell.y;
         }
-        const walls = new Set();
-        let gaps = 0;
-        for (let x = minX; x <= maxX; x++) {
-            if (!bottomXs.has(x)) {
-                walls.add(maxY * grid.width + x);
-                gaps++;
-            }
+        if (!Number.isFinite(minX)) return null;
+
+        const bottom = new Set(), top = new Set(), left = new Set(), right = new Set();
+        for (const cell of group.cells) {
+            if (cell.y === maxY) bottom.add(cell.x);
+            if (cell.y === minY) top.add(cell.x);
+            if (cell.x === minX) left.add(cell.y);
+            if (cell.x === maxX) right.add(cell.y);
         }
-        return gaps > 0 ? walls : null;
+
+        const w = grid.width;
+        const faces = [];
+        const pushFace = (occupied, prefer, makeKey) => {
+            if (occupied.size < 2) return;
+            let spanMin = Infinity, spanMax = -Infinity;
+            for (const v of occupied) {
+                if (v < spanMin) spanMin = v;
+                if (v > spanMax) spanMax = v;
+            }
+            const walls = new Set();
+            let gaps = 0;
+            for (let v = spanMin; v <= spanMax; v++) {
+                if (!occupied.has(v)) { walls.add(makeKey(v)); gaps++; }
+            }
+            if (gaps > 0) faces.push({ gaps, walls, prefer });
+        };
+        pushFace(bottom, 0, (x) => maxY * w + x);
+        pushFace(top, 1, (x) => minY * w + x);
+        pushFace(left, 2, (y) => y * w + minX);
+        pushFace(right, 3, (y) => y * w + maxX);
+        if (faces.length === 0) return null;
+        faces.sort((a, b) => (b.gaps - a.gaps) || (a.prefer - b.prefer));
+        return faces[0].walls;
     }
 
     moveGroup(group, dx, dy) {

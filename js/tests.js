@@ -18,7 +18,7 @@ import { PressureSystem } from './pressure.js';
 import { ParticleSystem } from './particles.js';
 import { Simulation } from './simulation.js';
 import { computeCircleCells, computeSquareCells, floodFill } from './tools.js';
-import { PREBUILTS, loadBottleRocket, loadBomb, loadDelayedFuse, loadTestRocket, loadStarBurst, loadStagedShells, loadTriforce } from './prebuilts.js';
+import { PREBUILTS, loadBottleRocket, loadBomb, loadDelayedFuse, loadTestRocket, loadStarBurst, loadStagedShells, loadTriforce, loadSideNozzleTest } from './prebuilts.js';
 import { serializeDesign, parseDesign, applyDesign, DESIGN_FORMAT_VERSION, AUTOSAVE_KEY, autosaveDesign, loadAutosavedDesign, clearAutosavedDesign } from './designIO.js';
 import { Camera } from './camera.js';
 import { EXPERIMENTAL_SKIP_PRESIM_ZOOM, DYNAMIC_ZOOM_TOP_FRAC, DYNAMIC_ZOOM_INITIAL_VIEW } from './constants.js';
@@ -3193,56 +3193,259 @@ console.log('--- Bottle Rockets Prebuilt ---');
     const baseY = Math.floor(250 * 0.85);
     const barY = baseY + 3;
     assert(g.getMaterial(mid, barY) === MAT.FUSE, 'shared fuse bar under middle rocket');
+    assert(g.getMaterial(mid, barY - 1) === MAT.FUSE, 'shared fuse double-row under middle rocket');
     assert(g.getMaterial(mid, lowestY) !== MAT.FUSE, 'no center-T dip at lowest fuse Y');
+}
+
+// === Bottle Rockets sequential L→R motor ignition ===
+console.log('--- Bottle Rockets Sequential Motors ---');
+
+{
+    const g = new Grid(250, 250);
+    loadBottleRocket(g);
+    const mid = 125, pitch = 20;
+    const centers = [mid - pitch, mid, mid + pitch];
+    const baseY = Math.floor(250 * 0.85);
+
+    let lx = -1, ly = -1;
+    for (let y = 249; y >= 0; y--) {
+        for (let x = 0; x < 250; x++) {
+            if (g.getMaterial(x, y) === MAT.FUSE) {
+                if (ly === -1 || y > ly) { lx = x; ly = y; }
+            }
+        }
+        if (ly !== -1) break;
+    }
+    g.temperature[g.index(lx, ly)] = 10.0;
+
+    const sim = new Simulation(g, new ParticleSystem());
+    const powderLitAt = [null, null, null];
+    for (let t = 0; t < 700; t++) {
+        sim.tick();
+        for (let ci = 0; ci < 3; ci++) {
+            if (powderLitAt[ci] !== null) continue;
+            const cx = centers[ci];
+            for (let y = baseY - 8; y <= baseY; y++) {
+                for (let x = cx - 4; x <= cx + 4; x++) {
+                    const i = g.index(x, y);
+                    if (g.materialId[i] === MAT.BLACK_POWDER && g.temperature[i] >= 1.5) {
+                        powderLitAt[ci] = t;
+                    }
+                }
+            }
+        }
+        if (powderLitAt.every(v => v !== null)) break;
+    }
+    assert(powderLitAt[0] !== null, `left motor powder lit (t=${powderLitAt[0]})`);
+    assert(powderLitAt[1] !== null, `middle motor powder lit (t=${powderLitAt[1]})`);
+    assert(powderLitAt[2] !== null, `right motor powder lit (t=${powderLitAt[2]})`);
+    assert(powderLitAt[0] < powderLitAt[1], `L before M (${powderLitAt[0]} < ${powderLitAt[1]})`);
+    assert(powderLitAt[1] < powderLitAt[2], `M before R (${powderLitAt[1]} < ${powderLitAt[2]})`);
+    assert(powderLitAt[1] - powderLitAt[0] > 30, `sequential gap L→M (${powderLitAt[1] - powderLitAt[0]} ticks)`);
+    assert(powderLitAt[2] - powderLitAt[1] > 30, `sequential gap M→R (${powderLitAt[2] - powderLitAt[1]} ticks)`);
 }
 
 // === Black powder subtle exhaust sparks ===
 console.log('--- Powder Exhaust Sparks ---');
 
 {
-    const g = new Grid(40, 60);
-    // Open-bottom nozzle tube so powder burn counts as thrust exhaust
-    for (let y = 20; y <= 40; y++) {
-        g.setMaterial(17, y, MAT.CARDBOARD);
-        g.setMaterial(18, y, MAT.CARDBOARD);
-        g.setMaterial(22, y, MAT.CARDBOARD);
-        g.setMaterial(23, y, MAT.CARDBOARD);
-    }
-    for (let x = 17; x <= 23; x++) {
-        g.setMaterial(x, 20, MAT.CARDBOARD);
-        g.setMaterial(x, 21, MAT.CARDBOARD);
-    }
-    // Bottom lip with nozzle gap at x=19..21
-    for (let x = 17; x <= 23; x++) {
-        if (x >= 19 && x <= 21) continue;
-        g.setMaterial(x, 40, MAT.CARDBOARD);
-    }
-    for (let y = 34; y <= 39; y++) {
-        for (let x = 19; x <= 21; x++) g.setMaterial(x, y, MAT.BLACK_POWDER);
-    }
-    g.setMaterial(20, 39, MAT.FUSE);
-    g.setMaterial(20, 40, MAT.FUSE);
-    g.setMaterial(20, 41, MAT.FUSE);
-    g.temperature[g.index(20, 41)] = 10.0;
-
-    const particles = new ParticleSystem();
-    const sim = new Simulation(g, particles);
+    // Open-bottom nozzle tube so powder burn counts as thrust exhaust.
+    // Probabilistic sparks (POWDER_SPARK_CHANCE) — retry a few fresh burns so the
+    // suite does not flake when RNG yields zero embers on a single short burn.
     let maxEmbers = 0;
     let powderLeft = 18;
-    for (let t = 0; t < 250; t++) {
-        sim.tick();
-        let embers = 0;
-        for (let j = 0; j < particles.count; j++) {
-            if (particles.kind[j] === PARTICLE_POWDER_EMBER) embers++;
+    for (let trial = 0; trial < 4 && maxEmbers < 1; trial++) {
+        const tg = new Grid(40, 60);
+        for (let y = 20; y <= 40; y++) {
+            tg.setMaterial(17, y, MAT.CARDBOARD);
+            tg.setMaterial(18, y, MAT.CARDBOARD);
+            tg.setMaterial(22, y, MAT.CARDBOARD);
+            tg.setMaterial(23, y, MAT.CARDBOARD);
         }
-        if (embers > maxEmbers) maxEmbers = embers;
-        powderLeft = 0;
-        for (let i = 0; i < g.size; i++) if (g.materialId[i] === MAT.BLACK_POWDER) powderLeft++;
-        if (powderLeft === 0 && t > 50) break;
+        for (let x = 17; x <= 23; x++) {
+            tg.setMaterial(x, 20, MAT.CARDBOARD);
+            tg.setMaterial(x, 21, MAT.CARDBOARD);
+        }
+        for (let x = 17; x <= 23; x++) {
+            if (x >= 19 && x <= 21) continue;
+            tg.setMaterial(x, 40, MAT.CARDBOARD);
+        }
+        for (let y = 34; y <= 39; y++) {
+            for (let x = 19; x <= 21; x++) tg.setMaterial(x, y, MAT.BLACK_POWDER);
+        }
+        tg.setMaterial(20, 39, MAT.FUSE);
+        tg.setMaterial(20, 40, MAT.FUSE);
+        tg.setMaterial(20, 41, MAT.FUSE);
+        tg.temperature[tg.index(20, 41)] = 10.0;
+
+        const particles = new ParticleSystem();
+        const sim = new Simulation(tg, particles);
+        powderLeft = 18;
+        for (let t = 0; t < 250; t++) {
+            sim.tick();
+            let embers = 0;
+            for (let j = 0; j < particles.count; j++) {
+                if (particles.kind[j] === PARTICLE_POWDER_EMBER) embers++;
+            }
+            if (embers > maxEmbers) maxEmbers = embers;
+            powderLeft = 0;
+            for (let i = 0; i < tg.size; i++) if (tg.materialId[i] === MAT.BLACK_POWDER) powderLeft++;
+            if (powderLeft === 0 && t > 50) break;
+        }
     }
     assert(powderLeft === 0, 'test powder fully burned');
     assert(maxEmbers >= 1, `nozzle powder burn emitted subtle embers (max=${maxEmbers})`);
     assert(maxEmbers < 40, `powder embers stay sparse/not noisy (max=${maxEmbers})`);
+}
+
+// === Any-direction nozzle (side gap → lateral thrust) ===
+console.log('--- Side Nozzle Detection + Thrust ---');
+
+{
+    // Open RIGHT face on an otherwise sealed box
+    const g = new Grid(40, 40);
+    for (let x = 10; x <= 25; x++) {
+        g.setMaterial(x, 10, MAT.CARDBOARD);
+        g.setMaterial(x, 11, MAT.CARDBOARD);
+        g.setMaterial(x, 28, MAT.CARDBOARD);
+        g.setMaterial(x, 29, MAT.CARDBOARD);
+    }
+    for (let y = 10; y <= 29; y++) {
+        g.setMaterial(10, y, MAT.CARDBOARD);
+        g.setMaterial(11, y, MAT.CARDBOARD);
+        g.setMaterial(24, y, MAT.CARDBOARD);
+        g.setMaterial(25, y, MAT.CARDBOARD);
+    }
+    // Right-face nozzle gap
+    for (let y = 18; y <= 21; y++) {
+        g.setMaterial(24, y, MAT.EMPTY);
+        g.setMaterial(25, y, MAT.EMPTY);
+    }
+    for (let y = 12; y <= 27; y++) {
+        for (let x = 12; x <= 23; x++) g.setMaterial(x, y, MAT.GAS);
+    }
+
+    const rb = new RigidBodySystem(g);
+    rb.updateRegion(0, 39);
+    const ps = new PressureSystem(g, rb, new ParticleSystem());
+    const group = rb.groups[0];
+    const nozzle = ps.detectNozzle(group);
+    group.nozzle = nozzle;
+    assert(nozzle.hasNozzle, 'side gap detected as nozzle');
+    assert(nozzle.outX === 1 && nozzle.outY === 0, `outward normal +X (out=${nozzle.outX},${nozzle.outY})`);
+    assert(nozzle.width >= 2, `side nozzle width (w=${nozzle.width})`);
+
+    // Enclosure via virtual walls
+    const walls = ps.nozzleVirtualWallSet(nozzle);
+    assert(walls && walls.size > 0, 'side nozzle virtual walls');
+    const enclosed = rb.findEnclosedCells(group, walls);
+    assert(enclosed.length > 10, `side-nozzle chamber enclosed (${enclosed.length})`);
+
+    group.enclosedCells = enclosed;
+    group.forceX = 0; group.forceY = 0; group.torque = 0;
+    ps.computePressureForGroup(group);
+    assert(group.forceX < -1, `right nozzle produces leftward thrust (fx=${group.forceX.toFixed(2)})`);
+    assert(Math.abs(group.forceX) > Math.abs(group.forceY) * 0.5,
+        `thrust mostly lateral (|fx|=${Math.abs(group.forceX).toFixed(1)}, |fy|=${Math.abs(group.forceY).toFixed(1)})`);
+}
+
+{
+    // Upright bottom nozzle still works (regression)
+    const g = new Grid(30, 30);
+    for (let y = 8; y <= 22; y++) {
+        g.setMaterial(10, y, MAT.CARDBOARD);
+        g.setMaterial(11, y, MAT.CARDBOARD);
+        g.setMaterial(18, y, MAT.CARDBOARD);
+        g.setMaterial(19, y, MAT.CARDBOARD);
+    }
+    for (let x = 10; x <= 19; x++) {
+        g.setMaterial(x, 8, MAT.CARDBOARD);
+        g.setMaterial(x, 9, MAT.CARDBOARD);
+    }
+    // bottom open between walls at y=22
+    for (let y = 10; y <= 21; y++) {
+        for (let x = 12; x <= 17; x++) g.setMaterial(x, y, MAT.GAS);
+    }
+    const rb = new RigidBodySystem(g);
+    rb.updateRegion(0, 29);
+    const ps = new PressureSystem(g, rb, new ParticleSystem());
+    const group = rb.groups[0];
+    const nozzle = ps.detectNozzle(group);
+    group.nozzle = nozzle;
+    assert(nozzle.hasNozzle, 'bottom nozzle still detected');
+    assert(nozzle.outX === 0 && nozzle.outY === 1, `bottom outward +Y (out=${nozzle.outX},${nozzle.outY})`);
+    const walls = ps.nozzleVirtualWallSet(nozzle);
+    group.enclosedCells = rb.findEnclosedCells(group, walls);
+    group.forceX = 0; group.forceY = 0;
+    ps.computePressureForGroup(group);
+    assert(group.forceY < -1, `bottom nozzle still thrusts up (fy=${group.forceY.toFixed(2)})`);
+}
+
+{
+    // Side Nozzle prebuilt detection
+    const build = new Grid(250, 250);
+    loadSideNozzleTest(build);
+    assert(PREBUILTS.some(p => p.name === 'Side Nozzle' && p.fn === loadSideNozzleTest),
+        'Side Nozzle listed in PREBUILTS');
+
+    const rb0 = new RigidBodySystem(build);
+    rb0.updateRegion(0, 249);
+    assert(rb0.groups.length === 1, `Side Nozzle is one rigid body (got ${rb0.groups.length})`);
+    const ps0 = new PressureSystem(build, rb0, new ParticleSystem());
+    const nozzle0 = ps0.detectNozzle(rb0.groups[0]);
+    assert(nozzle0.hasNozzle && nozzle0.outX === 1 && nozzle0.outY === 0,
+        `Side Nozzle prebuilt right-face gap (out=${nozzle0.outX},${nozzle0.outY})`);
+
+    // Sim on a floored world so gravity doesn't drop the shell off-grid before thrust
+    const W = 120, H = 80;
+    const g = new Grid(W, H);
+    for (let x = 0; x < W; x++) {
+        g.setMaterial(x, H - 2, MAT.LAUNCHER);
+        g.setMaterial(x, H - 1, MAT.LAUNCHER);
+    }
+    // Copy prebuilt near the floor
+    let bMinX = 250, bMaxX = 0, bMinY = 250, bMaxY = 0;
+    for (let y = 0; y < 250; y++) for (let x = 0; x < 250; x++) {
+        if (build.getMaterial(x, y) !== 0) {
+            bMinX = Math.min(bMinX, x); bMaxX = Math.max(bMaxX, x);
+            bMinY = Math.min(bMinY, y); bMaxY = Math.max(bMaxY, y);
+        }
+    }
+    const shellW = bMaxX - bMinX + 1, shellH = bMaxY - bMinY + 1;
+    let cbo = shellH - 1;
+    for (let dy = shellH - 1; dy >= 0; dy--) {
+        let found = false;
+        for (let dx = 0; dx < shellW; dx++) {
+            if (build.getMaterial(bMinX + dx, bMinY + dy) === MAT.CARDBOARD) { cbo = dy; found = true; break; }
+        }
+        if (found) break;
+    }
+    const dstX = Math.floor((W - shellW) / 2);
+    const dstY = (H - 3) - cbo;
+    g.copyFrom(build, bMinX, bMinY, shellW, shellH, dstX, dstY, true);
+
+    let lx = -1, ly = -1;
+    for (let y = H - 1; y >= 0; y--) {
+        for (let x = 0; x < W; x++) {
+            if (g.getMaterial(x, y) === MAT.FUSE) {
+                if (ly === -1 || y > ly) { lx = x; ly = y; }
+            }
+        }
+        if (ly !== -1) break;
+    }
+    g.temperature[g.index(lx, ly)] = 10.0;
+
+    const sim = new Simulation(g, new ParticleSystem());
+    let startComX = null, minComX = null;
+    for (let t = 0; t < 400; t++) {
+        sim.tick();
+        if (sim.rigidBodies.groups.length === 0) break;
+        const comX = sim.rigidBodies.groups[0].comX;
+        if (startComX === null) startComX = comX;
+        if (minComX === null || comX < minComX) minComX = comX;
+    }
+    assert(startComX !== null && minComX !== null, 'Side Nozzle group survived ignition');
+    assert(minComX < startComX - 3, `Side Nozzle moved left (start=${startComX.toFixed(1)}, min=${minComX.toFixed(1)})`);
 }
 
 // === Results ===

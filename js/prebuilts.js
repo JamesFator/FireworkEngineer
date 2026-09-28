@@ -8,6 +8,7 @@ export const PREBUILTS = [
     { name: 'Delayed Fuse', fn: loadDelayedFuse },
     { name: 'Bomb', fn: loadBomb },
     { name: 'Test Rocket', fn: loadTestRocket },
+    { name: 'Side Nozzle', fn: loadSideNozzleTest },
 ];
 
 export function loadBottleRocket(grid) {
@@ -95,7 +96,7 @@ export function loadBottleRocket(grid) {
         for (let y = baseY; y >= baseY - 10; y--) {
             grid.setMaterial(cx, y, MAT.FUSE);
         }
-        // Short external stub to the shared horizontal bar
+        // External stub down to the shared double bar (baseY+2 / baseY+3)
         for (let y = baseY + 1; y <= baseY + 3; y++) {
             grid.setMaterial(cx, y, MAT.FUSE);
         }
@@ -105,10 +106,13 @@ export function loadBottleRocket(grid) {
     placeRocket(centers[1], 'stripe');
     placeRocket(centers[2], 'chevron');
 
-    // Shared fuse bar under nozzles at baseY+3; left dips lower for L→R ignition.
+    // Shared fuse: two-row horizontal bar under nozzles so L→R continuity
+    // survives T-junction handoff into each motor (single-row bars could
+    // burn out at the junction before lighting the next stub).
     const leftCx = centers[0];
     const rightCx = centers[2];
     for (let x = leftCx; x <= rightCx; x++) {
+        grid.setMaterial(x, baseY + 2, MAT.FUSE);
         grid.setMaterial(x, baseY + 3, MAT.FUSE);
     }
     // Left-lowest wick (autoIgnite picks this — sequential left→right, not center T)
@@ -713,5 +717,58 @@ export function loadTriforce(grid) {
             if (dx * dx + ddy * ddy >= (bulbR - 1) * (bulbR - 1)) continue;
             if (grid.isEmpty(x, y)) grid.setMaterial(x, y, MAT.FILLER);
         }
+    }
+}
+
+export function loadSideNozzleTest(grid) {
+    // Side-nozzle engine test: 2-cell walls (holds pressure), RIGHT-face gap →
+    // thrust to the left (−X). Fuse enters through the nozzle so the bottom
+    // wall stays sealed (a bottom fuse hole would split the rigid body).
+    grid.clear();
+
+    const cx = Math.floor(BUILD_GRID_WIDTH / 2);
+    const cy = Math.floor(BUILD_GRID_HEIGHT * 0.72);
+    const left = cx - 8;
+    const right = cx + 8;
+    const top = cy - 7;
+    const bot = cy + 7;
+    const wallT = 2;
+
+    // 2-cell-thick cardboard box
+    for (let t = 0; t < wallT; t++) {
+        for (let x = left; x <= right; x++) {
+            grid.setMaterial(x, top + t, MAT.CARDBOARD);
+            grid.setMaterial(x, bot - t, MAT.CARDBOARD);
+        }
+        for (let y = top; y <= bot; y++) {
+            grid.setMaterial(left + t, y, MAT.CARDBOARD);
+            grid.setMaterial(right - t, y, MAT.CARDBOARD);
+        }
+    }
+
+    // Right-face nozzle gap through both wall layers (4 cells tall)
+    const gapY0 = cy - 2;
+    const gapY1 = cy + 1;
+    for (let y = gapY0; y <= gapY1; y++) {
+        for (let t = 0; t < wallT; t++) {
+            grid.setMaterial(right - t, y, MAT.EMPTY);
+        }
+    }
+
+    // Thrust powder in the chamber
+    for (let y = top + wallT; y <= bot - wallT; y++) {
+        for (let x = left + wallT; x <= right - wallT; x++) {
+            grid.setMaterial(x, y, MAT.BLACK_POWDER);
+        }
+    }
+
+    // Fuse in through the side nozzle + descending wick (lowest = auto-ignite)
+    grid.setMaterial(right - wallT, cy, MAT.FUSE);
+    grid.setMaterial(right - wallT - 1, cy, MAT.FUSE);
+    for (let x = right - wallT + 1; x <= right + 4; x++) {
+        grid.setMaterial(x, cy, MAT.FUSE);
+    }
+    for (let y = cy; y <= cy + 8; y++) {
+        grid.setMaterial(right + 4, y, MAT.FUSE);
     }
 }

@@ -87,10 +87,7 @@ export class Simulation {
 
             let virtualWalls = null;
             if (nozzle.hasNozzle) {
-                virtualWalls = new Set();
-                for (let x = nozzle.gapMinX; x <= nozzle.gapMaxX; x++) {
-                    virtualWalls.add(nozzle.y * w + x);
-                }
+                virtualWalls = this.pressure.nozzleVirtualWallSet(nozzle);
             }
 
             const enclosed = this.rigidBodies.findEnclosedCells(group, virtualWalls);
@@ -143,10 +140,7 @@ export class Simulation {
             const nozzle = this.pressure.detectNozzle(group);
             let virtualWalls = null;
             if (nozzle.hasNozzle) {
-                virtualWalls = new Set();
-                for (let x = nozzle.gapMinX; x <= nozzle.gapMaxX; x++) {
-                    virtualWalls.add(nozzle.y * w + x);
-                }
+                virtualWalls = this.pressure.nozzleVirtualWallSet(nozzle);
             }
             const enclosed = this.rigidBodies.findEnclosedCells(group, virtualWalls);
             group.enclosedCells = enclosed;
@@ -326,9 +320,8 @@ export class Simulation {
         const grid = this.grid;
         grid.temperature[i] += FUSE_BURN_SPEED;
 
-        // Delay propagation so fuse burns slower (1 cell per DELAY ticks)
-        if (grid.lifetime[i] >= FUSE_PROPAGATION_DELAY) {
-            const neighbors = [[x-1, y], [x+1, y], [x, y-1], [x, y+1]];
+        const lightNeighbors = () => {
+            const neighbors = [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]];
             for (const [nx, ny] of neighbors) {
                 if (!grid.inBounds(nx, ny)) continue;
                 const ni = grid.index(nx, ny);
@@ -339,9 +332,18 @@ export class Simulation {
                     this._pendingPowderIgnite.add(ni);
                 }
             }
+        };
+
+        // Delay propagation so fuse burns slower (1 cell per DELAY ticks)
+        if (grid.lifetime[i] >= FUSE_PROPAGATION_DELAY) {
+            lightNeighbors();
         }
 
         if (grid.lifetime[i] > 15) {
+            // Insurance: always hand off to orthogonal fuse before this cell
+            // becomes FIRE/empty — keeps shared L→R fuse bars continuous past
+            // T-junctions into motors (Bottle Rockets sequential lighting).
+            lightNeighbors();
             grid.materialId[i] = MAT.FIRE;
             grid.temperature[i] = 10;
             grid.lifetime[i] = 0;
@@ -401,8 +403,11 @@ export class Simulation {
         // Exhaust trail only for thrusting nozzles — not sealed bombs / pad charges.
         if (!group || !group.nozzle || !group.nozzle.hasNozzle) return;
 
-        let vx = (Math.random() - 0.5) * 0.35 + (group.velX || 0);
-        let vy = 0.15 + Math.random() * 0.45 + (group.velY || 0); // slight downward drift
+        const n = group.nozzle;
+        const outX = (n && n.outX != null) ? n.outX : 0;
+        const outY = (n && n.outY != null) ? n.outY : 1;
+        let vx = outX * (0.2 + Math.random() * 0.4) + (Math.random() - 0.5) * 0.25 + (group.velX || 0);
+        let vy = outY * (0.2 + Math.random() * 0.4) + (Math.random() - 0.5) * 0.15 + (group.velY || 0);
         // Warm ember tones — dimmer than payload sparkles
         const t = Math.random();
         const r = t < 0.5 ? 220 : 255;
