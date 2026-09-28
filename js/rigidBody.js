@@ -24,6 +24,7 @@ export class RigidBodySystem {
                 }
             }
         }
+        this.mergeNozzleSplitFragments();
     }
 
     // Only scan active region for performance
@@ -89,6 +90,12 @@ export class RigidBodySystem {
             }
             this.recomputeMassProperties(group);
         }
+
+        // Through-gaps on two adjacent faces split a hollow ring into fragments
+        // (corner L separates). Rejoin those fragments so multi-nozzle shells
+        // stay one body, seal, and thrust. Does NOT merge nested pods or
+        // side-by-side rockets (those already enclose alone).
+        this.mergeNozzleSplitFragments();
     }
 
     floodFillGroup(startX, startY) {
@@ -177,6 +184,116 @@ export class RigidBodySystem {
         const rx = wx - group.comX;
         const ry = wy - group.comY;
         group.omega += (rx * jy - ry * jx) / group.inertia;
+    }
+
+    // Rejoin cardboard fragments created by multi-face through-nozzles.
+    // A hollow rectangle with bottom+side through-cuts is topologically an arc
+    // plus a corner L — 4-connected flood sees 2 groups, neither shows a face
+    // gap, the chamber opens to the world, and gas escapes with no thrust.
+    // Merge only when NEITHER fragment encloses alone but the UNION does once
+    // face gaps are sealed (nested pods / Bottle Rockets already enclose).
+    mergeNozzleSplitFragments() {
+        const maxDist = 10;
+        let guard = 0;
+        while (guard++ < 20) {
+            let merged = false;
+            outer:
+            for (let i = 0; i < this.groups.length; i++) {
+                for (let j = i + 1; j < this.groups.length; j++) {
+                    if (this.shouldMergeNozzleFragments(this.groups[i], this.groups[j], maxDist)) {
+                        this.mergeTwoGroups(i, j);
+                        merged = true;
+                        break outer;
+                    }
+                }
+            }
+            if (!merged) break;
+        }
+    }
+
+    groupBBox(group) {
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        for (const c of group.cells) {
+            if (c.x < minX) minX = c.x;
+            if (c.x > maxX) maxX = c.x;
+            if (c.y < minY) minY = c.y;
+            if (c.y > maxY) maxY = c.y;
+        }
+        return { minX, maxX, minY, maxY };
+    }
+
+    // True when `inner` cardboard lies strictly inside `outer`'s bbox (cargo pod).
+    isStrictlyInsideBBox(inner, outer) {
+        const a = this.groupBBox(inner);
+        const b = this.groupBBox(outer);
+        return a.minX > b.minX && a.maxX < b.maxX && a.minY > b.minY && a.maxY < b.maxY;
+    }
+
+    minCellDistance(a, b) {
+        let best = Infinity;
+        for (const ca of a.cells) {
+            for (const cb of b.cells) {
+                const d = Math.abs(ca.x - cb.x) + Math.abs(ca.y - cb.y);
+                if (d < best) best = d;
+            }
+        }
+        return best;
+    }
+
+    shouldMergeNozzleFragments(a, b, maxDist) {
+        if (!a.cells.length || !b.cells.length) return false;
+        // Nested / cargo pods must stay separate rigid bodies
+        if (this.isStrictlyInsideBBox(a, b) || this.isStrictlyInsideBBox(b, a)) return false;
+
+        // Fragments of one shell have overlapping AABBs (corner L inside the
+        // ring bbox). Side-by-side rockets (Bottle Rockets) do not overlap —
+        // require overlap so a sealing glitch cannot glue neighbors.
+        const ba = this.groupBBox(a), bb = this.groupBBox(b);
+        const overlapX = ba.minX <= bb.maxX && bb.minX <= ba.maxX;
+        const overlapY = ba.minY <= bb.maxY && bb.minY <= ba.maxY;
+        if (!(overlapX && overlapY)) return false;
+
+        const wallsA = this.nozzleVirtualWalls(a);
+        const encA = this.findEnclosedCells(a, wallsA);
+        const wallsB = this.nozzleVirtualWalls(b);
+        const encB = this.findEnclosedCells(b, wallsB);
+        // Already-valid chambers (single-nozzle rockets, pods) — do not glue
+        if (encA.length > 0 || encB.length > 0) return false;
+
+        if (this.minCellDistance(a, b) > maxDist) return false;
+
+        const union = {
+            id: a.id,
+            cells: a.cells.concat(b.cells),
+        };
+        const wallsU = this.nozzleVirtualWalls(union);
+        const encU = this.findEnclosedCells(union, wallsU);
+        return encU.length >= 8;
+    }
+
+    mergeTwoGroups(i, j) {
+        const grid = this.grid;
+        const a = this.groups[i];
+        const b = this.groups[j];
+        // Keep the larger fragment's id / dynamics
+        const keep = a.cells.length >= b.cells.length ? a : b;
+        const drop = keep === a ? b : a;
+        const dropIdx = keep === a ? j : i;
+
+        const m0 = keep.mass || keep.cells.length;
+        const m1 = drop.mass || drop.cells.length;
+        const m = m0 + m1;
+        keep.velX = (keep.velX * m0 + drop.velX * m1) / m;
+        keep.velY = (keep.velY * m0 + drop.velY * m1) / m;
+        keep.omega = (keep.omega * m0 + drop.omega * m1) / m;
+        if (drop.nestedArmor) keep.nestedArmor = true;
+
+        for (const c of drop.cells) {
+            keep.cells.push(c);
+            grid.groupId[grid.index(c.x, c.y)] = keep.id;
+        }
+        this.recomputeMassProperties(keep);
+        this.groups.splice(dropIdx, 1);
     }
 
     // Find cells enclosed by a group. ALL cardboard acts as walls so nested
@@ -355,21 +472,41 @@ export class RigidBodySystem {
 
         const w = grid.width;
         const walls = new Set();
-        const pushFace = (occupied, makeKey) => {
+        // Seal exterior face gaps AND the empty/fuse throat inward so thick
+        // through-cuts (2+ cell walls) cannot leak around a 1-cell virtual plug.
+        const pushFaceThroat = (occupied, outX, outY, faceCoord, axisIsX) => {
             if (occupied.size < 2) return;
             let spanMin = Infinity, spanMax = -Infinity;
             for (const v of occupied) {
                 if (v < spanMin) spanMin = v;
                 if (v > spanMax) spanMax = v;
             }
+            const inX = -outX, inY = -outY;
             for (let v = spanMin; v <= spanMax; v++) {
-                if (!occupied.has(v)) walls.add(makeKey(v));
+                if (occupied.has(v)) continue;
+                let x = axisIsX ? v : faceCoord;
+                let y = axisIsX ? faceCoord : v;
+                for (let d = 0; d < 4; d++) {
+                    const cx = x + inX * d, cy = y + inY * d;
+                    if (!grid.inBounds(cx, cy)) break;
+                    const m = grid.materialId[grid.index(cx, cy)];
+                    if (m === MAT.CARDBOARD) break;
+                    // Always seal the exterior face gap cell itself (may be
+                    // powder/fuse sitting in the nozzle). Deeper throat cells
+                    // only while EMPTY/FUSE so we do not wall off the chamber.
+                    if (d === 0) {
+                        walls.add(cy * w + cx);
+                        continue;
+                    }
+                    if (m !== MAT.EMPTY && m !== MAT.FUSE) break;
+                    walls.add(cy * w + cx);
+                }
             }
         };
-        pushFace(bottom, (x) => maxY * w + x);
-        pushFace(top, (x) => minY * w + x);
-        pushFace(left, (y) => y * w + minX);
-        pushFace(right, (y) => y * w + maxX);
+        pushFaceThroat(bottom, 0, 1, maxY, true);
+        pushFaceThroat(top, 0, -1, minY, true);
+        pushFaceThroat(left, -1, 0, minX, false);
+        pushFaceThroat(right, 1, 0, maxX, false);
         return walls.size > 0 ? walls : null;
     }
 

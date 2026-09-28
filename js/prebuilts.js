@@ -9,6 +9,7 @@ export const PREBUILTS = [
     { name: 'Bomb', fn: loadBomb },
     { name: 'Test Rocket', fn: loadTestRocket },
     { name: 'Side Nozzle', fn: loadSideNozzleTest },
+    { name: 'Diagonal Nozzle', fn: loadDiagonalNozzleTest },
 ];
 
 export function loadBottleRocket(grid) {
@@ -771,5 +772,56 @@ export function loadSideNozzleTest(grid) {
     }
     for (let y = cy; y <= cy + 8; y++) {
         grid.setMaterial(right + 4, y, MAT.FUSE);
+    }
+}
+
+export function loadDiagonalNozzleTest(grid) {
+    // Multi-nozzle engine test: 2-cell walls, BOTTOM through-gap + RIGHT through-gap.
+    // Through-cuts on adjacent faces split a hollow ring under 4-connected flood —
+    // the engine must rejoin fragments, seal both throats, and apply diagonal thrust.
+    grid.clear();
+
+    const cx = Math.floor(BUILD_GRID_WIDTH / 2);
+    const cy = Math.floor(BUILD_GRID_HEIGHT * 0.72);
+    const left = cx - 8;
+    const right = cx + 8;
+    const top = cy - 8;
+    const bot = cy + 8;
+    const wallT = 2;
+
+    for (let t = 0; t < wallT; t++) {
+        for (let x = left; x <= right; x++) {
+            grid.setMaterial(x, top + t, MAT.CARDBOARD);
+            grid.setMaterial(x, bot - t, MAT.CARDBOARD);
+        }
+        for (let y = top; y <= bot; y++) {
+            grid.setMaterial(left + t, y, MAT.CARDBOARD);
+            grid.setMaterial(right - t, y, MAT.CARDBOARD);
+        }
+    }
+
+    // Bottom through-nozzle (4 wide, centered)
+    const bx0 = Math.floor((left + right) / 2) - 1;
+    for (let x = bx0; x <= bx0 + 3; x++) {
+        for (let t = 0; t < wallT; t++) grid.setMaterial(x, bot - t, MAT.EMPTY);
+    }
+    // Right through-nozzle (4 tall, centered)
+    const ry0 = Math.floor((top + bot) / 2) - 1;
+    for (let y = ry0; y <= ry0 + 3; y++) {
+        for (let t = 0; t < wallT; t++) grid.setMaterial(right - t, y, MAT.EMPTY);
+    }
+
+    for (let y = top + wallT; y <= bot - wallT; y++) {
+        for (let x = left + wallT; x <= right - wallT; x++) {
+            if (grid.isEmpty(x, y)) grid.setMaterial(x, y, MAT.BLACK_POWDER);
+        }
+    }
+
+    // Fuse in through bottom gap + descending wick (auto-ignite)
+    const midX = Math.floor((left + right) / 2);
+    grid.setMaterial(midX, bot - 1, MAT.FUSE);
+    grid.setMaterial(midX, bot, MAT.FUSE);
+    for (let y = bot + 1; y <= bot + 8; y++) {
+        grid.setMaterial(midX, y, MAT.FUSE);
     }
 }

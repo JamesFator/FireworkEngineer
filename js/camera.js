@@ -153,10 +153,12 @@ export class Camera {
         this._zoomTargetY = this.y;
     }
 
-    // Track shell + zoom out when it enters the top DYNAMIC_ZOOM_TOP_FRAC of the screen.
+    // Track shell(s) + zoom out when the lead enters the top DYNAMIC_ZOOM_TOP_FRAC.
     // Does not alter physics — viewport only. highestY is world Y (smaller = higher).
+    // Optional lowestY: bottom of the active flock (e.g. Bottle Rockets). When set,
+    // zoom/frame so ALL bodies stay on screen — not just the leader.
     // Height/Y ease toward targets so climb zoom is smooth (no per-frame jumps).
-    updateClimbZoom(highestY, canvasW, canvasH) {
+    updateClimbZoom(highestY, canvasW, canvasH, lowestY = null) {
         if (!this.climbZoom) return;
         if (canvasW > 0) this._canvasW = canvasW;
         if (canvasH > 0) this._canvasH = canvasH;
@@ -165,12 +167,21 @@ export class Camera {
         const top = this.y;
         const fracFromTop = (highestY - top) / Math.max(1, this.height);
         const groundMargin = 0.06;
+        const topPad = 0.08;
+        const botPad = 0.10;
+        const lo = (lowestY != null && Number.isFinite(lowestY)) ? lowestY : highestY;
 
-        // Desired wider view while shell is in the top band (~80% up the screen)
-        if (fracFromTop < DYNAMIC_ZOOM_TOP_FRAC && this._zoomTargetH < DYNAMIC_ZOOM_MAX_VIEW) {
+        // Fit the full flock span (lead → trailing / pad) with padding
+        const flockSpan = Math.max(1, lo - highestY);
+        const flockNeedH = Math.ceil(flockSpan / Math.max(0.2, (1 - topPad - botPad)));
+
+        // Desired wider view while lead is in the top band, or flock no longer fits
+        const flockOverflow = flockNeedH > this._zoomTargetH * 0.92;
+        if ((fracFromTop < DYNAMIC_ZOOM_TOP_FRAC || flockOverflow) && this._zoomTargetH < DYNAMIC_ZOOM_MAX_VIEW) {
             const desiredShellFrac = DYNAMIC_ZOOM_TOP_FRAC + 0.08; // nudge below trigger
             const spanShellToGround = this.groundY - highestY;
             let wantH = Math.ceil(spanShellToGround / Math.max(0.15, (1 - groundMargin - desiredShellFrac)));
+            wantH = Math.max(wantH, flockNeedH);
             wantH = Math.max(this._zoomTargetH, wantH); // never shrink target during climb
             wantH = Math.min(DYNAMIC_ZOOM_MAX_VIEW, wantH);
             this._zoomTargetH = wantH;
@@ -190,8 +201,13 @@ export class Camera {
             if (groundAnchoredY < this.targetY) this.targetY = groundAnchoredY;
         }
 
-        // Track upward within the (possibly expanded) view — shell in upper third
-        const desiredY = highestY - Math.floor(this.height * 0.35);
+        // Track so lead stays in upper band AND trailing body stays above bottom pad
+        const desiredYLead = highestY - Math.floor(this.height * 0.35);
+        const desiredYFlock = highestY - Math.floor(this.height * topPad);
+        // If trailing body would fall below the view, shift target up (smaller y)
+        const flockBottomLimit = lo - Math.floor(this.height * (1 - botPad));
+        let desiredY = Math.min(desiredYLead, desiredYFlock);
+        if (flockBottomLimit < desiredY) desiredY = flockBottomLimit;
         if (desiredY < this.targetY) {
             this.targetY = desiredY;
         }

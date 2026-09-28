@@ -239,16 +239,33 @@ export class PressureSystem {
     nozzleVirtualWallSet(nozzleOrList) {
         if (!nozzleOrList) return null;
         const list = Array.isArray(nozzleOrList) ? nozzleOrList : [nozzleOrList];
-        const w = this.grid.width;
+        const grid = this.grid;
+        const w = grid.width;
         const walls = new Set();
         for (const nozzle of list) {
             if (!nozzle || !nozzle.hasNozzle) continue;
             const gMinX = nozzle.gapMinX, gMaxX = nozzle.gapMaxX;
             const gMinY = nozzle.gapMinY ?? nozzle.y;
             const gMaxY = nozzle.gapMaxY ?? nozzle.y;
+            const outX = nozzle.outX ?? 0;
+            const outY = nozzle.outY ?? 1;
+            const inX = -outX, inY = -outY;
+            // Seal face gap cells + empty/fuse throat inward (thick through-cuts).
+            // Face cell is always sealed (powder/fuse often sits in the nozzle).
             for (let y = gMinY; y <= gMaxY; y++) {
                 for (let x = gMinX; x <= gMaxX; x++) {
-                    walls.add(y * w + x);
+                    for (let d = 0; d < 4; d++) {
+                        const cx = x + inX * d, cy = y + inY * d;
+                        if (!grid.inBounds(cx, cy)) break;
+                        const m = grid.getMaterial(cx, cy);
+                        if (m === MAT.CARDBOARD) break;
+                        if (d === 0) {
+                            walls.add(cy * w + cx);
+                            continue;
+                        }
+                        if (m !== MAT.EMPTY && m !== MAT.FUSE) break;
+                        walls.add(cy * w + cx);
+                    }
                 }
             }
         }

@@ -428,16 +428,19 @@ class Game {
                 // Camera: climb-zoom (experimental) or track highest body (unless fixed)
                 if (this.camera.climbZoom) {
                     let highestY = this.groundY;
+                    let lowestY = -Infinity;
                     for (const group of this.simulation.rigidBodies.groups) {
                         for (const cell of group.cells) {
                             if (cell.y < highestY) highestY = cell.y;
+                            if (cell.y > lowestY) lowestY = cell.y;
                         }
                     }
                     for (let j = 0; j < this.particles.count; j++) {
                         if (this.particles.y[j] < highestY) highestY = this.particles.y[j];
                     }
                     if (highestY < this.groundY) {
-                        this.camera.updateClimbZoom(highestY, this.canvas.width, this.canvas.height);
+                        const lo = Number.isFinite(lowestY) ? lowestY : null;
+                        this.camera.updateClimbZoom(highestY, this.canvas.width, this.canvas.height, lo);
                     }
                 } else if (!this.camera.fixed) {
                     const groups = this.simulation.rigidBodies.groups;

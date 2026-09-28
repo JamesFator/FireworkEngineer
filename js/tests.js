@@ -18,7 +18,7 @@ import { PressureSystem } from './pressure.js';
 import { ParticleSystem } from './particles.js';
 import { Simulation } from './simulation.js';
 import { computeCircleCells, computeSquareCells, floodFill } from './tools.js';
-import { PREBUILTS, loadBottleRocket, loadBomb, loadDelayedFuse, loadTestRocket, loadStarBurst, loadStagedShells, loadTriforce, loadSideNozzleTest } from './prebuilts.js';
+import { PREBUILTS, loadBottleRocket, loadBomb, loadDelayedFuse, loadTestRocket, loadStarBurst, loadStagedShells, loadTriforce, loadSideNozzleTest, loadDiagonalNozzleTest } from './prebuilts.js';
 import { serializeDesign, parseDesign, applyDesign, DESIGN_FORMAT_VERSION, AUTOSAVE_KEY, autosaveDesign, loadAutosavedDesign, clearAutosavedDesign } from './designIO.js';
 import { Camera } from './camera.js';
 import { EXPERIMENTAL_SKIP_PRESIM_ZOOM, DYNAMIC_ZOOM_TOP_FRAC, DYNAMIC_ZOOM_INITIAL_VIEW } from './constants.js';
@@ -2946,6 +2946,25 @@ console.log('--- Climb Zoom Camera ---');
     assert(cam.climbZoom === false, 'design view clears climbZoom');
 }
 
+{
+    // Bottle Rockets flock: keep LEAD and TRAILING rockets in frame (not just highest)
+    const cam = new Camera();
+    const groundY = 5000;
+    cam.setClimbZoomLaunchView(groundY, 800, 600);
+    const h0 = cam.height;
+    // Lead high in the view, trail still near the pad — must zoom to fit both
+    const leadY = groundY - 900;
+    const trailY = groundY - 20;
+    for (let i = 0; i < 60; i++) {
+        cam.updateClimbZoom(leadY, 800, 600, trailY);
+    }
+    assert(cam.height > h0 + 100, `flock framing zooms out for lead+trail (h0=${h0} h=${cam.height.toFixed(0)})`);
+    const viewTop = cam.y;
+    const viewBot = cam.y + cam.height;
+    assert(leadY >= viewTop - 1 && leadY <= viewBot + 1, `lead rocket in frame (y=${leadY}, view ${viewTop.toFixed(0)}..${viewBot.toFixed(0)})`);
+    assert(trailY >= viewTop - 1 && trailY <= viewBot + 1, `trailing rocket in frame (y=${trailY}, view ${viewTop.toFixed(0)}..${viewBot.toFixed(0)})`);
+}
+
 // === Fuse gas seal + The Triforce ===
 console.log('--- Fuse Gas Seal / The Triforce ---');
 
@@ -3453,10 +3472,9 @@ console.log('--- Side Nozzle Detection + Thrust ---');
 // === Multi-nozzle diagonal thrust (bottom + right → up and left) ===
 console.log('--- Multi-Nozzle Diagonal Thrust ---');
 
-// Helper: 2-cell box with bottom through-gap + right OUTER-face gap.
-// Full through-cuts on two adjacent faces isolate the corner (4-connected);
-// outer-only right notch keeps one rigid body while still registering as a
-// right-face nozzle so thrust sums diagonally (up + left).
+// Helper: 2-cell box with BOTTOM + RIGHT through-gaps (real multi-nozzle).
+// Adjacent-face through-cuts split a hollow ring under 4-connected flood; the
+// engine must rejoin fragments, seal both throats, and sum diagonal thrust.
 function buildDiagonalNozzleBox(g, left, right, top, bot) {
     const wallT = 2;
     for (let t = 0; t < wallT; t++) {
@@ -3474,9 +3492,11 @@ function buildDiagonalNozzleBox(g, left, right, top, bot) {
     for (let x = bx0; x <= bx0 + 3; x++) {
         for (let t = 0; t < wallT; t++) g.setMaterial(x, bot - t, MAT.EMPTY);
     }
-    // Right nozzle: outer column only (keeps inner wall 4-connected)
+    // Right nozzle: through both layers (height 4, centered)
     const ry0 = Math.floor((top + bot) / 2) - 1;
-    for (let y = ry0; y <= ry0 + 3; y++) g.setMaterial(right, y, MAT.EMPTY);
+    for (let y = ry0; y <= ry0 + 3; y++) {
+        for (let t = 0; t < wallT; t++) g.setMaterial(right - t, y, MAT.EMPTY);
+    }
     return { bx0, ry0, wallT };
 }
 
@@ -3491,7 +3511,7 @@ function buildDiagonalNozzleBox(g, left, right, top, bot) {
 
     const rb = new RigidBodySystem(g);
     rb.updateRegion(0, 39);
-    assert(rb.groups.length === 1, `diagonal nozzle shell is one body (got ${rb.groups.length})`);
+    assert(rb.groups.length === 1, `diagonal through-cut shell rejoined to one body (got ${rb.groups.length})`);
     const ps = new PressureSystem(g, rb, new ParticleSystem());
     const group = rb.groups[0];
     const nozzles = ps.detectAllNozzles(group);
@@ -3595,6 +3615,79 @@ function buildDiagonalNozzleBox(g, left, right, top, bot) {
     assert(startComX !== null, 'dual-nozzle group survived ignition');
     assert(minComX < startComX - 2, `dual nozzle moved left (startX=${startComX.toFixed(1)}, minX=${minComX.toFixed(1)})`);
     assert(minComY < startComY - 2, `dual nozzle moved up (startY=${startComY.toFixed(1)}, minY=${minComY.toFixed(1)})`);
+}
+
+// === Diagonal Nozzle prebuilt (through-cut bottom+right) ===
+console.log('--- Diagonal Nozzle Prebuilt Flight ---');
+
+{
+    const build = new Grid(250, 250);
+    loadDiagonalNozzleTest(build);
+    assert(PREBUILTS.some(p => p.name === 'Diagonal Nozzle' && p.fn === loadDiagonalNozzleTest),
+        'Diagonal Nozzle listed in PREBUILTS');
+
+    const rb0 = new RigidBodySystem(build);
+    rb0.updateRegion(0, 249);
+    assert(rb0.groups.length === 1, `Diagonal Nozzle is one rigid body after merge (got ${rb0.groups.length})`);
+    const ps0 = new PressureSystem(build, rb0, new ParticleSystem());
+    const nozzles0 = ps0.detectAllNozzles(rb0.groups[0]);
+    const faces0 = new Set(nozzles0.map(n => n.face));
+    assert(faces0.has('bottom') && faces0.has('right'),
+        `Diagonal Nozzle has bottom+right gaps (faces=${[...faces0]})`);
+    const walls0 = ps0.nozzleVirtualWallSet(nozzles0);
+    const enc0 = rb0.findEnclosedCells(rb0.groups[0], walls0);
+    assert(enc0.length > 10, `Diagonal Nozzle chamber sealed (enc=${enc0.length})`);
+
+    const W = 100, H = 100;
+    const g = new Grid(W, H);
+    for (let x = 0; x < W; x++) {
+        g.setMaterial(x, H - 2, MAT.LAUNCHER);
+        g.setMaterial(x, H - 1, MAT.LAUNCHER);
+    }
+    let bMinX = 250, bMaxX = 0, bMinY = 250, bMaxY = 0;
+    for (let y = 0; y < 250; y++) for (let x = 0; x < 250; x++) {
+        if (build.getMaterial(x, y) !== 0) {
+            bMinX = Math.min(bMinX, x); bMaxX = Math.max(bMaxX, x);
+            bMinY = Math.min(bMinY, y); bMaxY = Math.max(bMaxY, y);
+        }
+    }
+    const shellW = bMaxX - bMinX + 1, shellH = bMaxY - bMinY + 1;
+    let cbo = shellH - 1;
+    for (let dy = shellH - 1; dy >= 0; dy--) {
+        let found = false;
+        for (let dx = 0; dx < shellW; dx++) {
+            if (build.getMaterial(bMinX + dx, bMinY + dy) === MAT.CARDBOARD) { cbo = dy; found = true; break; }
+        }
+        if (found) break;
+    }
+    const dstX = Math.floor((W - shellW) / 2);
+    const dstY = (H - 3) - cbo;
+    g.copyFrom(build, bMinX, bMinY, shellW, shellH, dstX, dstY, true);
+
+    let lx = -1, ly = -1;
+    for (let y = H - 1; y >= 0; y--) {
+        for (let x = 0; x < W; x++) {
+            if (g.getMaterial(x, y) === MAT.FUSE) {
+                if (ly === -1 || y > ly) { lx = x; ly = y; }
+            }
+        }
+        if (ly !== -1) break;
+    }
+    g.temperature[g.index(lx, ly)] = 10.0;
+
+    const sim = new Simulation(g, new ParticleSystem());
+    let startComX = null, startComY = null, minComX = null, minComY = null;
+    for (let t = 0; t < 400; t++) {
+        sim.tick();
+        if (sim.rigidBodies.groups.length === 0) break;
+        const grp = sim.rigidBodies.groups[0];
+        if (startComX === null) { startComX = grp.comX; startComY = grp.comY; }
+        if (minComX === null || grp.comX < minComX) minComX = grp.comX;
+        if (minComY === null || grp.comY < minComY) minComY = grp.comY;
+    }
+    assert(startComX !== null, 'Diagonal Nozzle group survived ignition');
+    assert(minComX < startComX - 2, `Diagonal Nozzle moved left (startX=${startComX.toFixed(1)}, minX=${minComX.toFixed(1)})`);
+    assert(minComY < startComY - 2, `Diagonal Nozzle moved up (startY=${startComY.toFixed(1)}, minY=${minComY.toFixed(1)})`);
 }
 
 // === Results ===
