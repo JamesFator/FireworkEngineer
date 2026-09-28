@@ -1,4 +1,4 @@
-import { MAT, PRESSURE_FORCE_MULT, CARDBOARD_STRENGTH } from './constants.js';
+import { MAT, PRESSURE_FORCE_MULT, RUPTURE_THICKNESS_MULT } from './constants.js';
 
 export class PressureSystem {
     constructor(grid, rigidBodySystem, particles) {
@@ -8,22 +8,23 @@ export class PressureSystem {
     }
 
     update() {
-        const grid = this.grid;
         const groups = this.rigidBodies.groups;
 
         for (const group of groups) {
+            // Skip fully detonated shells (staged pods keep their own pressure)
+            if (group.detonated) continue;
             this.computePressureForGroup(group);
         }
     }
 
     computePressureForGroup(group) {
-        const grid = this.grid;
         const enclosed = group.enclosedCells;
 
         if (!enclosed || enclosed.length === 0) return;
 
-        // Split enclosed cells into connected sub-regions so that
-        // sealed-off chambers (e.g. tube vs bulb) get independent pressure
+        // Ensure CoM is current for torque levers
+        this.rigidBodies.recomputeMassProperties(group);
+
         const subRegions = this.splitEnclosedRegions(enclosed);
 
         for (const region of subRegions) {
@@ -77,7 +78,6 @@ export class PressureSystem {
     computePressureForRegion(group, enclosed) {
         const grid = this.grid;
 
-        // Count gas cells inside this sub-region
         let gasCount = 0;
         for (const cell of enclosed) {
             const matId = grid.getMaterial(cell.x, cell.y);
@@ -86,22 +86,18 @@ export class PressureSystem {
 
         if (gasCount === 0) return;
 
-        // Pressure = gas density in this sub-region
         const volume = enclosed.length;
         const pressure = gasCount / volume;
 
-        // Find the walls and compute net force direction
         const wallForces = this.computeWallForces(group, enclosed, pressure);
 
-        // Apply internal pressure forces on walls
         group.forceX += wallForces.fx * PRESSURE_FORCE_MULT;
         group.forceY += wallForces.fy * PRESSURE_FORCE_MULT;
+        group.torque += wallForces.torque * PRESSURE_FORCE_MULT;
 
-        // Check if this sub-region is adjacent to the group's nozzle
         const nozzle = group.nozzle;
 
         if (nozzle && nozzle.hasNozzle) {
-            // Check if any cell in this region is near the nozzle
             let regionHasNozzle = false;
             for (const cell of enclosed) {
                 if (cell.y >= nozzle.y - 3 && cell.x >= nozzle.gapMinX && cell.x <= nozzle.gapMaxX) {
@@ -111,7 +107,6 @@ export class PressureSystem {
             }
 
             if (regionHasNozzle) {
-                // Check if nozzle is truly open
                 let nozzleBlocked = true;
                 for (let x = nozzle.gapMinX; x <= nozzle.gapMaxX; x++) {
                     const belowY = nozzle.y + 1;
@@ -126,24 +121,54 @@ export class PressureSystem {
 
                 if (!nozzleBlocked) {
                     const thrust = pressure * nozzle.width * PRESSURE_FORCE_MULT * 2;
-                    group.forceY -= thrust;
+                    // Body-frame thrust only when rotation is baked into the grid.
+                    // Otherwise the nozzle cells are still world-aligned — tilting
+                    // thrust vs an axis-aligned nozzle spins the rocket and then
+                    // tilted nozzle detection drops enclosure (Staged Shells bug).
+                    let dirX = 0;
+                    let dirY = -1;
+                    if (group.rasterizeRotation) {
+                        const angle = group.angle || 0;
+                        dirX = -Math.sin(angle);
+                        dirY = -Math.cos(angle);
+                    }
+
+                    const tfx = dirX * thrust;
+                    const tfy = dirY * thrust;
+                    group.forceX += tfx;
+                    group.forceY += tfy;
+
+                    // Torque from off-center nozzle (pose tip is safe now that
+                    // non-rasterized rockets keep world-aligned thrust/nozzle)
+                    const nozzleMidX = (nozzle.gapMinX + nozzle.gapMaxX) * 0.5 + 0.5;
+                    const nozzleMidY = nozzle.y + 0.5;
+                    const rx = nozzleMidX - group.comX;
+                    const ry = nozzleMidY - group.comY;
+                    group.torque += rx * tfy - ry * tfx;
+
                     this.ventGas(group, enclosed, nozzle);
                 }
             }
         }
 
-        // Check for rupture
-        if (pressure > CARDBOARD_STRENGTH / group.mass) {
+        // Kerbal-like: thicker walls (more mass per chamber volume) hold more pressure.
+        // Inverted legacy formula (STRENGTH/mass) made large rockets rupture first.
+        // Cap so sealed burst chambers can still overpressure thick outer shells
+        // (thrust vents keep operating pressure well below the cap).
+        const thickness = group.mass / Math.max(1, volume);
+        const ruptureLimit = Math.min(0.62, Math.max(0.14, RUPTURE_THICKNESS_MULT * thickness));
+        if (pressure > ruptureLimit) {
             this.checkRupture(group, pressure);
         }
     }
 
+    // Pressure on each wall contact → net force + torque about CoM (τ = r × F)
     computeWallForces(group, enclosed, pressure) {
         const grid = this.grid;
-        let fx = 0, fy = 0;
+        let fx = 0, fy = 0, torque = 0;
+        const comX = group.comX;
+        const comY = group.comY;
 
-        // For each enclosed cell, check if it's adjacent to a wall
-        // The force direction is from enclosed cell toward the wall (outward)
         for (const cell of enclosed) {
             const neighbors = [
                 { x: cell.x - 1, y: cell.y, dx: -1, dy: 0 },
@@ -156,28 +181,134 @@ export class PressureSystem {
                 if (!grid.inBounds(n.x, n.y)) continue;
                 const ni = grid.index(n.x, n.y);
                 if (grid.materialId[ni] === MAT.CARDBOARD && grid.groupId[ni] === group.id) {
-                    // This is a wall — pressure pushes outward
-                    fx += n.dx * pressure;
-                    fy += n.dy * pressure;
+                    const forceX = n.dx * pressure;
+                    const forceY = n.dy * pressure;
+                    fx += forceX;
+                    fy += forceY;
+                    // Lever arm from CoM to wall cell center
+                    const rx = n.x + 0.5 - comX;
+                    const ry = n.y + 0.5 - comY;
+                    torque += rx * forceY - ry * forceX;
                 }
             }
         }
 
-        // Net forces — if the shell is symmetric, these cancel out (which is correct).
-        // Asymmetric shells will have net lateral force.
-        return { fx, fy };
+        return { fx, fy, torque };
     }
 
     detectNozzle(group) {
         const grid = this.grid;
 
-        // Find the bottom row of the group
+        // Without grid rematerialization, cells stay axis-aligned — always use
+        // world-bottom gap detection so enclosure sealing stays valid.
+        if (!group.rasterizeRotation) {
+            return this.detectNozzleWorldBottom(group);
+        }
+
+        // Find extremity of the group along the current "down" direction in body
+        // frame. angle=0 → world +Y is down (screen). Body down rotates with angle.
+        const angle = group.angle || 0;
+        const downX = Math.sin(angle);
+        const downY = Math.cos(angle);
+
+        let maxProj = -Infinity;
+        for (const cell of group.cells) {
+            const px = (cell.x + 0.5) * downX + (cell.y + 0.5) * downY;
+            if (px > maxProj) maxProj = px;
+        }
+
+        // Cells near the down-most extremity form the "bottom rim"
+        const rimTol = 1.25;
+        const rimCells = [];
+        let rimMinT = Infinity, rimMaxT = -Infinity;
+        // Tangent axis (perpendicular to down)
+        const tanX = Math.cos(angle);
+        const tanY = -Math.sin(angle);
+
+        for (const cell of group.cells) {
+            const cx = cell.x + 0.5;
+            const cy = cell.y + 0.5;
+            const proj = cx * downX + cy * downY;
+            if (proj >= maxProj - rimTol) {
+                const t = cx * tanX + cy * tanY;
+                rimCells.push({ x: cell.x, y: cell.y, t });
+                if (t < rimMinT) rimMinT = t;
+                if (t > rimMaxT) rimMaxT = t;
+            }
+        }
+
+        if (rimCells.length === 0) {
+            return { hasNozzle: false, width: 0, y: 0, gapMinX: 0, gapMaxX: 0 };
+        }
+
+        // Fall back to classic world-bottom detection when nearly upright —
+        // preserves existing prebuilt behavior. When tilted, use rim gaps.
+        const upright = Math.abs(angle) < 0.35 || Math.abs(Math.abs(angle) - Math.PI * 2) < 0.35;
+
+        if (upright) {
+            return this.detectNozzleWorldBottom(group);
+        }
+
+        // Gaps along the rim: sample integer world cells near maxProj that are empty
+        // Approximate gap in world X from rim span for ventGas compatibility
+        let minX = grid.width, maxX = 0, maxY = 0;
+        for (const c of rimCells) {
+            if (c.x < minX) minX = c.x;
+            if (c.x > maxX) maxX = c.x;
+            if (c.y > maxY) maxY = c.y;
+        }
+
+        const rimXs = new Set(rimCells.map(c => c.x));
+        let gapCount = 0;
+        let gapMinX = maxX, gapMaxX = minX;
+        for (let x = minX; x <= maxX; x++) {
+            if (!rimXs.has(x)) {
+                gapCount++;
+                if (x < gapMinX) gapMinX = x;
+                if (x > gapMaxX) gapMaxX = x;
+            }
+        }
+
+        // Also check true geometric gaps: if rim is continuous in t but has
+        // world holes along down-face
+        if (gapCount === 0) {
+            // Side-facing nozzle after rotation may show continuous rim Xs —
+            // look for missing cells along the tangent span at the extremity
+            const occupiedT = rimCells.map(c => Math.round(c.t));
+            const tMin = Math.min(...occupiedT);
+            const tMax = Math.max(...occupiedT);
+            const tSet = new Set(occupiedT);
+            let tGaps = 0;
+            for (let t = tMin; t <= tMax; t++) {
+                if (!tSet.has(t)) tGaps++;
+            }
+            if (tGaps > 0) {
+                gapCount = tGaps;
+                // Project gap back to approximate world X range for venting
+                gapMinX = minX;
+                gapMaxX = maxX;
+            }
+        }
+
+        return {
+            hasNozzle: gapCount > 0,
+            width: Math.max(1, gapCount),
+            y: maxY,
+            gapMinX,
+            gapMaxX,
+            downX,
+            downY,
+        };
+    }
+
+    detectNozzleWorldBottom(group) {
+        const grid = this.grid;
+
         let maxY = 0;
         for (const cell of group.cells) {
             if (cell.y > maxY) maxY = cell.y;
         }
 
-        // Check the bottom row — use only the X extent of bottom-row cells
         const bottomCells = new Set();
         let bottomMinX = grid.width, bottomMaxX = 0;
         for (const cell of group.cells) {
@@ -188,7 +319,6 @@ export class PressureSystem {
             }
         }
 
-        // Count internal gaps in the bottom row (between the leftmost and rightmost bottom cells)
         let gapCount = 0;
         let gapMinX = bottomMaxX, gapMaxX = bottomMinX;
         for (let x = bottomMinX; x <= bottomMaxX; x++) {
@@ -211,12 +341,10 @@ export class PressureSystem {
     ventGas(group, enclosed, nozzle) {
         const grid = this.grid;
 
-        // Remove gas near the nozzle (gas escapes through the opening at the bottom)
         let vented = 0;
         const maxVent = Math.max(2, nozzle.width);
-        const ventRange = nozzle.width * 3; // only vent gas within a few rows of the nozzle
+        const ventRange = nozzle.width * 3;
 
-        // Iterate bottom-up (closest to nozzle first)
         for (let j = enclosed.length - 1; j >= 0; j--) {
             if (vented >= maxVent) break;
             const cell = enclosed[j];
@@ -230,8 +358,6 @@ export class PressureSystem {
     }
 
     checkRupture(group, pressure) {
-        // Flag for full detonation — detonateGroups() in simulation.js handles
-        // the actual destruction, sparkle ejection, and debris particles.
         group.pendingDetonation = true;
         group.shouldRupture = true;
         group.rupturePressure = pressure;

@@ -28,6 +28,28 @@ export class Renderer {
         this.flashColor = [255, 220, 160];
         this.time = 0;
         this.isLaunch = false;
+        // Perf: Uint32 ImageData view + rgba() string cache (avoid allocs / slow fills)
+        this._u32 = null;
+        this._rgbaCache = new Map();
+        this._matColorsU32 = null;
+    }
+
+    _rgba(r, g, b, a) {
+        // Quantize alpha to centi-units for cache key
+        const aq = (a * 100 + 0.5) | 0;
+        const key = (r << 24) | (g << 16) | (b << 8) | (aq & 255);
+        let s = this._rgbaCache.get(key);
+        if (s === undefined) {
+            s = `rgba(${r},${g},${b},${aq / 100})`;
+            if (this._rgbaCache.size > 4096) this._rgbaCache.clear();
+            this._rgbaCache.set(key, s);
+        }
+        return s;
+    }
+
+    // Pack RGBA into little-endian Uint32 for ImageData (R,G,B,A byte order)
+    _packRGBA(r, g, b, a = 255) {
+        return (a << 24) | (b << 16) | (g << 8) | r;
     }
 
     setFlash(alpha, r = 255, g = 220, b = 160) {
@@ -203,109 +225,115 @@ export class Renderer {
     renderGridImageData(grid, vx, vy, vw, vh, canvasW, canvasH, groundY) {
         const ctx = this.ctx;
 
-        // Allocate ImageData if needed
+        // Allocate ImageData + Uint32 view if needed (row fills via u32.fill)
         if (!this.imageData || this.imageData.width !== canvasW || this.imageData.height !== canvasH) {
             this.imageData = ctx.createImageData(canvasW, canvasH);
             this.pixels = this.imageData.data;
+            this._u32 = new Uint32Array(this.pixels.buffer);
         }
 
-        const pixels = this.pixels;
+        const u32 = this._u32;
 
         // Compute scales and grass line
         const scaleX = canvasW / vw;
         const scaleY = canvasH / vh;
         const grassPixelY = Math.floor((groundY - vy) * scaleY);
 
-        // Fill background with approximate night sky gradient + grass
+        // Fill background with Uint32 row fills (much faster than per-pixel byte writes)
+        const grassCol = this._packRGBA(42, 90, 30);
+        const dirtCol = this._packRGBA(13, 22, 10);
         for (let py = 0; py < canvasH; py++) {
-            const rowStart = py * canvasW * 4;
-            let r, g, b;
+            let col;
             if (py < grassPixelY) {
                 const t = grassPixelY > 0 ? py / grassPixelY : 0;
-                // Deep indigo → horizon purple
-                r = Math.floor(2 + t * 22);
-                g = Math.floor(1 + t * 14);
-                b = Math.floor(10 + t * 28);
+                const r = (2 + t * 22) | 0;
+                const g = (1 + t * 14) | 0;
+                const b = (10 + t * 28) | 0;
+                col = this._packRGBA(r, g, b);
             } else if (py <= grassPixelY + 1) {
-                r = 42; g = 90; b = 30;
+                col = grassCol;
             } else {
-                r = 13; g = 22; b = 10;
+                col = dirtCol;
             }
-            for (let px = 0; px < canvasW; px++) {
-                const idx = rowStart + px * 4;
-                pixels[idx] = r;
-                pixels[idx + 1] = g;
-                pixels[idx + 2] = b;
-                pixels[idx + 3] = 255;
-            }
+            const rowStart = py * canvasW;
+            u32.fill(col, rowStart, rowStart + canvasW);
         }
 
         // Stars (in ImageData mode)
+        const skyCap = Math.min(grassPixelY, canvasH);
         for (const star of this.stars) {
-            const sx = Math.floor(star.x * canvasW);
-            const sy = Math.floor(star.y * Math.min(grassPixelY, canvasH));
-            if (sy >= grassPixelY || sy < 0) continue;
+            const sx = (star.x * canvasW) | 0;
+            const sy = (star.y * skyCap) | 0;
+            if (sy >= grassPixelY || sy < 0 || sx < 0 || sx >= canvasW) continue;
             const tw = 0.7 + 0.3 * Math.sin(this.time * 0.002 * star.twinkleSpeed + star.twinkle);
-            const bright = Math.floor(star.brightness * tw * 255);
-            const idx = (sy * canvasW + sx) * 4;
-            pixels[idx] = bright;
-            pixels[idx + 1] = bright;
-            pixels[idx + 2] = Math.floor(bright * 0.94);
-            pixels[idx + 3] = 255;
+            const bright = (star.brightness * tw * 255) | 0;
+            u32[sy * canvasW + sx] = this._packRGBA(bright, bright, (bright * 0.94) | 0);
         }
 
-        // Pre-parse material colors into RGB for speed
+        // Pre-parse material colors into RGB + packed for speed
         if (!this._matColors) {
             this._matColors = {};
+            this._matColorsU32 = {};
             for (const [id, mat] of Object.entries(MATERIALS)) {
                 if (mat.color) {
-                    this._matColors[id] = [
-                        parseInt(mat.color.slice(1, 3), 16),
-                        parseInt(mat.color.slice(3, 5), 16),
-                        parseInt(mat.color.slice(5, 7), 16),
-                    ];
+                    const r = parseInt(mat.color.slice(1, 3), 16);
+                    const g = parseInt(mat.color.slice(3, 5), 16);
+                    const b = parseInt(mat.color.slice(5, 7), 16);
+                    this._matColors[id] = [r, g, b];
+                    this._matColorsU32[id] = this._packRGBA(r, g, b);
                 }
             }
         }
 
-        // Map grid cells to pixels
         const matColors = this._matColors;
+        const matU32 = this._matColorsU32;
+        const gw = grid.width;
+        const materialId = grid.materialId;
+        const temperature = grid.temperature;
 
-        for (let y = Math.max(0, vy); y < vy + vh && y < grid.height; y++) {
-            for (let x = Math.max(0, vx); x < vx + vw && x < grid.width; x++) {
-                const gi = grid.index(x, y);
-                const matId = grid.materialId[gi];
+        // Map grid cells to pixels — clamp loops once
+        const y0 = Math.max(0, vy | 0);
+        const y1 = Math.min(grid.height, ((vy + vh) | 0));
+        const x0 = Math.max(0, vx | 0);
+        const x1 = Math.min(gw, ((vx + vw) | 0));
+
+        for (let y = y0; y < y1; y++) {
+            const rowBase = y * gw;
+            const py1 = ((y - vy) * scaleY) | 0;
+            const py2 = Math.max(py1 + 1, (((y - vy + 1) * scaleY) | 0));
+            if (py2 <= 0 || py1 >= canvasH) continue;
+            const pyStart = py1 < 0 ? 0 : py1;
+            const pyEnd = py2 > canvasH ? canvasH : py2;
+
+            for (let x = x0; x < x1; x++) {
+                const gi = rowBase + x;
+                const matId = materialId[gi];
                 if (matId === MAT.EMPTY) continue;
 
                 const rgb = matColors[matId];
                 if (!rgb) continue;
 
-                let r = rgb[0], g = rgb[1], b = rgb[2];
-
-                // Glow effect for burning cells
-                const temp = grid.temperature[gi];
+                let packed;
+                const temp = temperature[gi];
                 if (temp > 1.0) {
                     const glow = Math.min(temp / 10, 1);
-                    r = Math.floor(r + (255 - r) * glow);
-                    g = Math.floor(g + (180 - g) * glow * 0.7);
-                    b = Math.floor(b * (1 - glow * 0.8));
+                    const r = (rgb[0] + (255 - rgb[0]) * glow) | 0;
+                    const g = (rgb[1] + (180 - rgb[1]) * glow * 0.7) | 0;
+                    const b = (rgb[2] * (1 - glow * 0.8)) | 0;
+                    packed = this._packRGBA(r, g, b);
+                } else {
+                    packed = matU32[matId];
                 }
 
-                // Calculate pixel range for this cell
-                const px1 = Math.floor((x - vx) * scaleX);
-                const py1 = Math.floor((y - vy) * scaleY);
-                const px2 = Math.max(px1 + 1, Math.floor((x - vx + 1) * scaleX));
-                const py2 = Math.max(py1 + 1, Math.floor((y - vy + 1) * scaleY));
+                const px1 = ((x - vx) * scaleX) | 0;
+                const px2 = Math.max(px1 + 1, (((x - vx + 1) * scaleX) | 0));
+                if (px2 <= 0 || px1 >= canvasW) continue;
+                const pxStart = px1 < 0 ? 0 : px1;
+                const pxEnd = px2 > canvasW ? canvasW : px2;
 
-                for (let py = py1; py < py2 && py < canvasH; py++) {
-                    for (let px = px1; px < px2 && px < canvasW; px++) {
-                        if (px < 0 || py < 0) continue;
-                        const idx = (py * canvasW + px) * 4;
-                        pixels[idx] = r;
-                        pixels[idx + 1] = g;
-                        pixels[idx + 2] = b;
-                        pixels[idx + 3] = 255;
-                    }
+                for (let py = pyStart; py < pyEnd; py++) {
+                    const row = py * canvasW;
+                    u32.fill(packed, row + pxStart, row + pxEnd);
                 }
             }
         }
@@ -391,7 +419,8 @@ export class Renderer {
         }
     }
 
-    // Render free-flying particles (sparkles) with additive blending + trails
+    // Render free-flying particles (sparkles) with additive blending + trails.
+    // Fast path (zoomed-out launch): fillRect + fewer path ops; quality path keeps arcs.
     renderParticles(particles, viewport, options = {}) {
         if (particles.count === 0) return;
 
@@ -405,67 +434,96 @@ export class Renderer {
         const scaleX = canvasW / vw;
         const scaleY = canvasH / vh;
         const sizeScale = Math.max(scaleX, scaleY);
+        // Launch camera is usually << 2px/cell — arcs/halos dominate frame time
+        const fast = sizeScale < 2.2;
 
         ctx.save();
         if (shakeX || shakeY) ctx.translate(shakeX, shakeY);
 
         // ---- Debris first: solid pixel chunks (no additive bloom) ----
         ctx.globalCompositeOperation = 'source-over';
-        for (let i = 0; i < particles.count; i++) {
-            if (particles.kind[i] !== PARTICLE_DEBRIS) continue;
-            const px = (particles.x[i] - vx) * scaleX;
-            const py = (particles.y[i] - vy) * scaleY;
+        const count = particles.count;
+        const kind = particles.kind;
+        const pxArr = particles.x, pyArr = particles.y;
+        const lifeArr = particles.life, maxLifeArr = particles.maxLife;
+        const sizeArr = particles.size;
+        const rArr = particles.r, gArr = particles.g, bArr = particles.b;
+
+        for (let i = 0; i < count; i++) {
+            if (kind[i] !== PARTICLE_DEBRIS) continue;
+            const px = (pxArr[i] - vx) * scaleX;
+            const py = (pyArr[i] - vy) * scaleY;
             if (px < -40 || px > canvasW + 40 || py < -40 || py > canvasH + 40) continue;
 
-            const lifeRatio = particles.life[i] / particles.maxLife[i];
-            // Stay mostly opaque until late so torn cardboard reads as solid pieces
+            const lifeRatio = lifeArr[i] / maxLifeArr[i];
             const alpha = lifeRatio > 0.2 ? 0.95 : Math.max(0.15, lifeRatio * 4);
-            const size = Math.max(1.5, particles.size[i] * sizeScale * 0.85);
-            const r = particles.r[i], g = particles.g[i], b = particles.b[i];
+            const size = Math.max(1.5, sizeArr[i] * sizeScale * 0.85);
+            const r = rArr[i], g = gArr[i], b = bArr[i];
 
-            // Square-ish pixel chunk (cardboard shard)
             const w = size * (0.9 + (i % 3) * 0.15);
             const h = size * (0.7 + ((i + 1) % 3) * 0.2);
-            ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha})`;
+            ctx.fillStyle = this._rgba(r, g, b, alpha);
             ctx.fillRect(px - w / 2, py - h / 2, w, h);
-            // Darker edge for depth
-            ctx.fillStyle = `rgba(${Math.floor(r * 0.55)}, ${Math.floor(g * 0.55)}, ${Math.floor(b * 0.55)}, ${alpha * 0.7})`;
-            ctx.fillRect(px - w / 2, py + h / 2 - Math.max(1, h * 0.25), w, Math.max(1, h * 0.25));
+            if (!fast) {
+                ctx.fillStyle = this._rgba((r * 0.55) | 0, (g * 0.55) | 0, (b * 0.55) | 0, alpha * 0.7);
+                ctx.fillRect(px - w / 2, py + h / 2 - Math.max(1, h * 0.25), w, Math.max(1, h * 0.25));
+            }
         }
 
         // ---- Sparkles: additive glow ----
         ctx.globalCompositeOperation = 'lighter';
-        ctx.lineCap = 'round';
+        if (!fast) ctx.lineCap = 'round';
 
-        for (let i = 0; i < particles.count; i++) {
-            if (particles.kind[i] === PARTICLE_DEBRIS) continue;
-            const px = (particles.x[i] - vx) * scaleX;
-            const py = (particles.y[i] - vy) * scaleY;
+        const trail = particles.trail;
+        const ppxArr = particles.px, ppyArr = particles.py;
 
-            // Skip if off screen
+        for (let i = 0; i < count; i++) {
+            if (kind[i] === PARTICLE_DEBRIS) continue;
+            const px = (pxArr[i] - vx) * scaleX;
+            const py = (pyArr[i] - vy) * scaleY;
             if (px < -40 || px > canvasW + 40 || py < -40 || py > canvasH + 40) continue;
 
-            const lifeRatio = particles.life[i] / particles.maxLife[i];
+            const lifeRatio = lifeArr[i] / maxLifeArr[i];
             const alpha = Math.min(1, lifeRatio * 1.6);
-
-            // Sparkles get brighter early, then fade
             const brightness = lifeRatio > 0.75 ? (1 - lifeRatio) * 4 + 0.6 : 1.15;
 
-            const r = Math.min(255, Math.floor(particles.r[i] * brightness));
-            const g = Math.min(255, Math.floor(particles.g[i] * brightness));
-            const b = Math.min(255, Math.floor(particles.b[i] * brightness));
+            const r = Math.min(255, (rArr[i] * brightness) | 0);
+            const g = Math.min(255, (gArr[i] * brightness) | 0);
+            const b = Math.min(255, (bArr[i] * brightness) | 0);
 
-            const size = particles.size[i] * sizeScale * (0.55 + lifeRatio * 0.7);
+            const size = sizeArr[i] * sizeScale * (0.55 + lifeRatio * 0.7);
 
-            // Short motion trail
-            if (particles.trail[i] && lifeRatio > 0.15) {
-                const ppx = (particles.px[i] - vx) * scaleX;
-                const ppy = (particles.py[i] - vy) * scaleY;
+            if (fast) {
+                // Rect approx — 1–2 fillRects instead of 3 arcs + trail stroke
+                const s = Math.max(0.8, size);
+                if (trail[i] && lifeRatio > 0.2) {
+                    const ppx = (ppxArr[i] - vx) * scaleX;
+                    const ppy = (ppyArr[i] - vy) * scaleY;
+                    const dx = px - ppx, dy = py - ppy;
+                    if (dx * dx + dy * dy > 1.0) {
+                        ctx.fillStyle = this._rgba(r, g, b, alpha * 0.35);
+                        ctx.fillRect((ppx + px) * 0.5 - s * 0.25, (ppy + py) * 0.5 - s * 0.25, Math.abs(dx) + s * 0.5, Math.abs(dy) + s * 0.5);
+                    }
+                }
+                ctx.fillStyle = this._rgba(r, g, b, alpha);
+                ctx.fillRect(px - s, py - s, s * 2, s * 2);
+                if (lifeRatio > 0.35 && s > 1.2) {
+                    const cs = s * 0.4;
+                    ctx.fillStyle = this._rgba(255, 255, 230, alpha * 0.65);
+                    ctx.fillRect(px - cs, py - cs, cs * 2, cs * 2);
+                }
+                continue;
+            }
+
+            // Quality path (close zoom / design-adjacent): trails + arcs
+            if (trail[i] && lifeRatio > 0.15) {
+                const ppx = (ppxArr[i] - vx) * scaleX;
+                const ppy = (ppyArr[i] - vy) * scaleY;
                 const dx = px - ppx;
                 const dy = py - ppy;
                 const dist = Math.hypot(dx, dy);
                 if (dist > 0.8) {
-                    ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${alpha * 0.45})`;
+                    ctx.strokeStyle = this._rgba(r, g, b, alpha * 0.45);
                     ctx.lineWidth = Math.max(0.6, size * 0.55);
                     ctx.beginPath();
                     ctx.moveTo(ppx, ppy);
@@ -474,23 +532,20 @@ export class Renderer {
                 }
             }
 
-            // Soft bloom halo
             if (size > 1.2 && lifeRatio > 0.2) {
-                ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha * 0.22})`;
+                ctx.fillStyle = this._rgba(r, g, b, alpha * 0.22);
                 ctx.beginPath();
                 ctx.arc(px, py, size * 2.2, 0, Math.PI * 2);
                 ctx.fill();
             }
 
-            ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha})`;
+            ctx.fillStyle = this._rgba(r, g, b, alpha);
             ctx.beginPath();
             ctx.arc(px, py, Math.max(0.6, size), 0, Math.PI * 2);
             ctx.fill();
 
-            // Bright white core for extra sparkle
             if (lifeRatio > 0.25 && size > 1) {
-                const coreAlpha = alpha * 0.7;
-                ctx.fillStyle = `rgba(255, 255, 230, ${coreAlpha})`;
+                ctx.fillStyle = this._rgba(255, 255, 230, alpha * 0.7);
                 ctx.beginPath();
                 ctx.arc(px, py, Math.max(0.35, size * 0.38), 0, Math.PI * 2);
                 ctx.fill();

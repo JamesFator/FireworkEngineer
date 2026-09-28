@@ -56,8 +56,8 @@ export const MATERIALS = {
         density: 1,
         ignitionTemp: 2.0,
         burnRate: 0.08,
-        sparkleColor: [255, 60, 30],
-        sparkleLife: 120,
+        sparkleColor: [255, 70, 40],
+        sparkleLife: 100,
     },
     [MAT.SPARKLE_GREEN]: {
         id: MAT.SPARKLE_GREEN,
@@ -67,8 +67,8 @@ export const MATERIALS = {
         density: 1,
         ignitionTemp: 2.0,
         burnRate: 0.08,
-        sparkleColor: [30, 255, 60],
-        sparkleLife: 120,
+        sparkleColor: [40, 255, 70],
+        sparkleLife: 100,
     },
     [MAT.SPARKLE_BLUE]: {
         id: MAT.SPARKLE_BLUE,
@@ -78,8 +78,8 @@ export const MATERIALS = {
         density: 1,
         ignitionTemp: 2.0,
         burnRate: 0.08,
-        sparkleColor: [60, 100, 255],
-        sparkleLife: 120,
+        sparkleColor: [70, 120, 255],
+        sparkleLife: 100,
     },
     [MAT.SPARKLE_GOLD]: {
         id: MAT.SPARKLE_GOLD,
@@ -89,8 +89,8 @@ export const MATERIALS = {
         density: 1,
         ignitionTemp: 2.0,
         burnRate: 0.08,
-        sparkleColor: [255, 200, 50],
-        sparkleLife: 150,
+        sparkleColor: [255, 210, 60],
+        sparkleLife: 110,
     },
     [MAT.GAS]: {
         id: MAT.GAS,
@@ -120,7 +120,8 @@ export const MATERIALS = {
         toolColor: '#D4C4A0',
         density: 1,
         ignitionTemp: 0.6,
-        burnRate: 0.5,
+        // Tissue-paper fast: chars in a few ticks once lit; still >> powder for tests
+        burnRate: 0.35,
         gasOutput: 0,
     },
 };

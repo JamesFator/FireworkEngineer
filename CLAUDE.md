@@ -26,9 +26,9 @@ Increment the number after each change. `location.reload(true)` and hard refresh
 - **Two-grid system**: Design on 250x250, launch copies shell into a right-sized tall world (height determined by pre-simulation)
 - **Design phase**: Fully static — no physics, no gravity, purely a drawing tool with multiple tools (brush, circle, square, fill) and undo/redo
 - **Launch phase**: All physics activate — fire spread, combustion, gas pressure, rigid body movement, detonation, particle ejection
-- **Rigid bodies** (`rigidBody.js`): Connected cardboard cells detected via flood-fill each tick, move as a unit (translation only, no rotation). Interior contents move with the shell.
+- **Rigid bodies** (`rigidBody.js`): Connected cardboard cells detected via flood-fill each tick. Groups track continuous pose (`angle`, `omega`, CoM, inertia). Wall pressure applies force + torque (τ = r × F). Nozzle thrust is body-framed (tilts with `angle`). Grid rematerialization of rotation is opt-in (`rasterizeRotation`) — default off to avoid opening thin-wall holes; `rotateGroup()` exists for tests/future baking. Nested cardboard pods are separate groups (all cardboard is a wall for enclosure).
 - **Pressure** (`pressure.js`): Region-based, not fluid sim. Enclosed regions split into independent sub-chambers via BFS. Pressure = gas density. Open-bottom nozzle provides thrust. Overpressure flags the group for detonation.
-- **Detonation** (`simulation.js:detonateGroups`): When a group is flagged (by sparkle ignition or pressure rupture), ALL cardboard is destroyed into debris particles and ALL enclosed sparkles are ejected radially. Debris and sparkles inherit the shell's velocity.
+- **Detonation** (`simulation.js:detonateGroups`): When a group is flagged (by sparkle ignition or pressure rupture), that group's cardboard is destroyed into debris and its enclosed sparkles eject with homologous expansion (v ∝ r from blast center) plus shell linear vel + ω×r so painted patterns stay recognizable. Nearby surviving bodies get blast impulse + fuse ignition (staged shells). Per-group pressure continues for undetonated pods.
 - **Free particles** (`particles.js`): Post-explosion sparkles and cardboard debris become floating-point particles with continuous gravity, drag, and additive-blend glow.
 - **Camera** (`camera.js`): Fixed launch view showing ground to peak (determined by pre-sim). Design view adjusts viewport for square cells based on canvas aspect ratio.
 - **Pre-simulation** (`main.js:preSimulate`): Runs headless on a 6000-tall grid to measure peak velocity or detect burst, then extrapolates full trajectory height analytically. Sizes the real launch grid and sets fixed camera bounds.
@@ -57,7 +57,7 @@ The design phase has four tools, selectable from the toolbar:
 Two paths trigger detonation (full shell destruction):
 
 1. **Sparkle ignition** (`explodeSparkle`): When a sparkle ignites inside a shell, it marks the enclosing group for detonation. The sparkle heats adjacent cardboard and sparkles but does NOT break cardboard directly.
-2. **Pressure rupture** (`checkRupture`): When internal pressure exceeds `CARDBOARD_STRENGTH / group.mass`, the group is flagged for detonation.
+2. **Pressure rupture** (`checkRupture`): When internal pressure exceeds `min(0.62, max(0.14, RUPTURE_THICKNESS_MULT * mass/volume))`, the group is flagged. Thicker walls (more mass per chamber volume) hold more pressure — Kerbal-like. Legacy `STRENGTH/mass` was inverted and made large rockets rupture first.
 
 Both paths set `group.pendingDetonation = true`. The `detonateGroups()` method then:
 - Converts all group cardboard to debris particles (orange embers, short lifetime)
@@ -69,7 +69,7 @@ Both paths set `group.pendingDetonation = true`. The `detonateGroups()` method t
 
 ## Gameplay Balance: Bombs vs Rockets
 
-`CARDBOARD_STRENGTH = 40` means thin shells (1-2 cells thick) rupture easily from internal pressure. Players must build thick-walled tubes for the thrust phase, or their rocket becomes a bomb. The Bomb prebuilt demonstrates this: a sealed 1-cell-thick box of powder detonates on the pad.
+`RUPTURE_THICKNESS_MULT = 2` scales rupture resistance with wall mass / chamber volume. Thin shells around large chambers rupture easily; thick-walled tubes hold thrust pressure. The Bomb prebuilt (sealed 1-cell walls) detonates on the pad; Staged Shells (thick outer + nested pods) climbs then stages.
 
 | Shell thickness | Behavior |
 |----------------|----------|
@@ -95,7 +95,7 @@ All constants in `js/constants.js`:
 | `RIGID_BODY_GRAVITY` | 0.05 | Gravity on shells |
 | `FUSE_PROPAGATION_DELAY` | 6 | Ticks per fuse cell |
 | `PRESSURE_FORCE_MULT` | 200 | Scales gas pressure into thrust force |
-| `CARDBOARD_STRENGTH` | 40 | Pressure threshold for rupture (per unit mass) |
+| `RUPTURE_THICKNESS_MULT` | 2.0 | Rupture limit scales with mass/volume (Kerbal-like) |
 | `SPARKLE_EJECT_SPEED` | 4.0 | Velocity when sparkles ignite individually |
 | `RUPTURE_EJECT_SPEED` | 4.0 | Velocity of debris/sparkles during detonation |
 
@@ -106,5 +106,6 @@ These interact with each other. Changing one usually requires re-tuning others. 
 Prefer testing in the actual browser window over the automated test suite. Test both prebuilts:
 - **Star Burst**: Thrust lifts shell, camera shows full trajectory, burst fires near peak, sparkles + debris eject radially
 - **Bomb**: Sealed box ruptures on the pad from pressure, debris sprays outward at ground level
+- **Staged Shells**: Outer rocket with independent cardboard pods; main burst flings and lights them
 
-The test suite (`tests.html`) covers 112 tests: grid mechanics, rigid bodies, pressure, particles, simulation integration, drawing tools, undo/redo, shell destruction verification, and radial sparkle ejection.
+The test suite (`tests.html`) covers 200 tests: grid mechanics, rigid bodies (incl. rotation/torque), pressure, particles, simulation integration, drawing tools, undo/redo, shell destruction, pattern-preserving sparkle eject, and staged multi-body.

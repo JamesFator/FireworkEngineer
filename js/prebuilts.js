@@ -3,6 +3,7 @@ import { MAT, BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT } from './constants.js';
 export const PREBUILTS = [
     { name: 'Bottle Rocket', fn: loadBottleRocket },
     { name: 'Star Burst', fn: loadStarBurst },
+    { name: 'Staged Shells', fn: loadStagedShells },
     { name: 'Delayed Fuse', fn: loadDelayedFuse },
     { name: 'Bomb', fn: loadBomb },
     { name: 'Test Rocket', fn: loadTestRocket },
@@ -127,7 +128,7 @@ export function loadStarBurst(grid) {
     }
 
     // Tube thrust charge (black powder) — unchanged
-    const powderTopY = baseY - 18;
+    const powderTopY = baseY - 19;
     for (let y = baseY - 1; y >= powderTopY; y--) {
         for (let x = cx - tubeHalfW; x <= cx + tubeHalfW - 1; x++) {
             if (x === cx) continue;
@@ -216,8 +217,9 @@ export function loadTestRocket(grid) {
         grid.setMaterial(x, baseY, MAT.CARDBOARD);
     }
 
-    // Small thrust charge — only a few rows at the bottom (not a full fill)
-    for (let y = baseY - 3; y <= baseY - 1; y++) {
+    // Small thrust charge — two rows at the bottom (unbiased powder burn is
+    // more efficient than the old L→R cascade, so keep the charge modest).
+    for (let y = baseY - 2; y <= baseY - 1; y++) {
         for (let x = cx - halfW + wallT; x < cx + halfW - wallT; x++) {
             grid.setMaterial(x, y, MAT.BLACK_POWDER);
         }
@@ -320,3 +322,177 @@ export function loadDelayedFuse(grid) {
         }
     }
 }
+
+export function loadStagedShells(grid) {
+    // ~2× round staged firework: large payload bulb over a thick booster.
+    // Four sealed corner pods sit farther from center so the outer burst
+    // flings them apart; wallT scales with size so mass/volume still climbs
+    // then stages (not pad-bombs). Honest geometry, not engine hacks.
+    grid.clear();
+
+    const cx = Math.floor(BUILD_GRID_WIDTH / 2);
+    const baseY = 225;
+    const wallT = 3; // scaled with ~2× radius; thick enough to climb then stage
+
+    // --- Geometry (circular bulb + tube), ~2× prior round design ---
+    const tubeHalfW = 14;      // inner half-width (was 7)
+    const tubeH = 44;          // was 22
+    const tubeTopY = baseY - tubeH + 1;
+
+    const bulbR = 36;          // was 18
+    const overlap = 12;        // was 6
+    const bulbCenterY = tubeTopY - bulbR + overlap;
+    const shellTopY = bulbCenterY - bulbR - wallT;
+
+    // Cardboard silhouette: circular payload merging into booster tube
+    for (let y = shellTopY; y <= baseY; y++) {
+        const dy = y - bulbCenterY;
+        const cir2 = bulbR * bulbR - dy * dy;
+        const cor2 = (bulbR + wallT) * (bulbR + wallT) - dy * dy;
+        const circInner = cir2 > 0 ? Math.sqrt(cir2) : 0;
+        const circOuter = cor2 > 0 ? Math.sqrt(cor2) : 0;
+
+        const inTube = y >= tubeTopY;
+        const inner = Math.max(circInner, inTube ? tubeHalfW : 0);
+        const outer = Math.max(circOuter, inTube ? tubeHalfW + wallT : 0);
+        if (outer < 1) continue;
+
+        for (let x = cx - Math.ceil(outer); x <= cx + Math.ceil(outer); x++) {
+            const ddx = Math.abs(x - cx);
+            if (ddx >= inner - 0.5 && ddx <= outer + 0.5) {
+                // Open nozzle at base (leave center clear for fuse)
+                if (y === baseY && Math.abs(x - cx) < 3) continue;
+                grid.setMaterial(x, y, MAT.CARDBOARD);
+            }
+        }
+    }
+
+    // Junction barrier: keeps payload cavity sealed from booster chamber
+    // while a single fuse cell (not a wide hole) still carries ignition.
+    const barrierDy = tubeTopY - bulbCenterY;
+    const barrierCir2 = bulbR * bulbR - barrierDy * barrierDy;
+    const barrierInner = barrierCir2 > 0 ? Math.ceil(Math.sqrt(barrierCir2)) : tubeHalfW;
+    for (let x = cx - barrierInner; x <= cx + barrierInner; x++) {
+        grid.setMaterial(x, tubeTopY, MAT.CARDBOARD);
+    }
+
+    // Booster powder — scale with tube; leave center column for main fuse.
+    const powderTopY = baseY - 36;
+    for (let y = baseY - 1; y >= powderTopY; y--) {
+        for (let x = cx - tubeHalfW; x <= cx + tubeHalfW - 1; x++) {
+            if (x === cx) continue;
+            if (grid.isEmpty(x, y)) grid.setMaterial(x, y, MAT.BLACK_POWDER);
+        }
+    }
+
+    // Central burst charge (~2× radius)
+    const burstCX = cx;
+    const burstCY = bulbCenterY;
+    const burstR = 8;
+    for (let dy = -burstR; dy <= burstR; dy++) {
+        for (let dx = -burstR; dx <= burstR; dx++) {
+            if (dx * dx + dy * dy <= burstR * burstR) {
+                grid.setMaterial(burstCX + dx, burstCY + dy, MAT.BLACK_POWDER);
+            }
+        }
+    }
+
+    // Circular corner pods (sealed rings — do not punch walls), ~2× size
+    function placePod(pcx, pcy, sparkleMat, dirX, dirY) {
+        const outerR = 8;
+        const innerR = 4;
+        for (let dy = -outerR; dy <= outerR; dy++) {
+            for (let dx = -outerR; dx <= outerR; dx++) {
+                const r2 = dx * dx + dy * dy;
+                if (r2 > outerR * outerR || r2 < innerR * innerR) continue;
+                grid.setMaterial(pcx + dx, pcy + dy, MAT.CARDBOARD);
+            }
+        }
+        // Larger burst pocket inside pod
+        for (let dy = -2; dy <= 2; dy++) {
+            for (let dx = -2; dx <= 2; dx++) {
+                if (dx * dx + dy * dy <= 5) {
+                    grid.setMaterial(pcx + dx, pcy + dy, MAT.BLACK_POWDER);
+                }
+            }
+        }
+        for (let dy = -innerR + 1; dy <= innerR - 1; dy++) {
+            for (let dx = -innerR + 1; dx <= innerR - 1; dx++) {
+                if (dx * dx + dy * dy >= innerR * innerR) continue;
+                const x = pcx + dx, y = pcy + dy;
+                if (grid.isEmpty(x, y)) grid.setMaterial(x, y, sparkleMat);
+            }
+        }
+        // Internal fuse stub (sealed — blast lights via heat, not a wall breach)
+        grid.setMaterial(pcx + dirX, pcy + dirY, MAT.FUSE);
+        // Longer stubs toward center so blast heat reaches farther-spaced pods
+        for (let s = 1; s <= 4; s++) {
+            const fx = pcx + dirX * (outerR + s);
+            const fy = pcy + dirY * (outerR + s);
+            if (grid.inBounds(fx, fy) && grid.isEmpty(fx, fy)) {
+                grid.setMaterial(fx, fy, MAT.FUSE);
+            }
+        }
+    }
+
+    // Corner pods farther out (~2.3× prior diagonal offset) — clearance:
+    // tubeTopY - burstCY = bulbR - overlap (=24); need podOff + outerR + 1 < gap.
+    const podOff = 14; // was 6; max ~15 with outerR=8
+    const pods = [
+        { x: cx - podOff, y: burstCY - podOff, mat: MAT.SPARKLE_GREEN },
+        { x: cx + podOff, y: burstCY - podOff, mat: MAT.SPARKLE_BLUE },
+        { x: cx - podOff, y: burstCY + podOff, mat: MAT.SPARKLE_RED },
+        { x: cx + podOff, y: burstCY + podOff, mat: MAT.SPARKLE_GOLD },
+    ];
+    for (const pod of pods) {
+        const dx = Math.sign(burstCX - pod.x) || 1;
+        const dy = Math.sign(burstCY - pod.y) || 1;
+        placePod(pod.x, pod.y, pod.mat, dx, dy);
+    }
+
+    // Main fuse: external wick + up through booster into central burst.
+    // Single-cell through the barrier — do not open a wide vent channel.
+    for (let y = baseY + 1; y <= baseY + 10; y++) {
+        grid.setMaterial(cx, y, MAT.FUSE);
+    }
+    for (let y = baseY; y >= burstCY; y--) {
+        grid.setMaterial(cx, y, MAT.FUSE);
+    }
+
+    // Sparkle seeds ON the burst rim (replace powder) so burning powder is
+    // always an orthogonal neighbor — required for reliable outer detonation
+    // once the main fuse reaches the payload. Skip center fuse cell.
+    const seedColors = [MAT.SPARKLE_GOLD, MAT.SPARKLE_RED, MAT.SPARKLE_BLUE, MAT.SPARKLE_GREEN];
+    const rimSeeds = [];
+    for (let a = 0; a < 16; a++) {
+        const ang = (a / 16) * Math.PI * 2;
+        const sx = burstCX + Math.round(Math.cos(ang) * burstR);
+        const sy = burstCY + Math.round(Math.sin(ang) * burstR);
+        if (sx === burstCX && sy === burstCY) continue;
+        rimSeeds.push([sx, sy]);
+    }
+    // Extra near-axis seeds just outside rim for a denser silhouette
+    for (const [dx, dy] of [[burstR + 1, 0], [-(burstR + 1), 0], [0, burstR + 1], [0, -(burstR + 1)],
+                            [burstR + 1, 2], [-(burstR + 1), 2], [burstR + 1, -2], [-(burstR + 1), -2]]) {
+        rimSeeds.push([burstCX + dx, burstCY + dy]);
+    }
+    rimSeeds.forEach(([x, y], i) => {
+        if (!grid.inBounds(x, y)) return;
+        if (x === burstCX && grid.getMaterial(x, y) === MAT.FUSE) return;
+        const m = grid.getMaterial(x, y);
+        if (m === MAT.EMPTY || m === MAT.BLACK_POWDER || m === MAT.FILLER) {
+            grid.setMaterial(x, y, seedColors[i % seedColors.length]);
+        }
+    });
+
+    // Filler pack remaining bulb interior
+    for (let y = bulbCenterY - bulbR + 1; y < tubeTopY; y++) {
+        for (let x = cx - bulbR + 1; x <= cx + bulbR - 1; x++) {
+            const dx = x - cx;
+            const ddy = y - bulbCenterY;
+            if (dx * dx + ddy * ddy >= (bulbR - 1) * (bulbR - 1)) continue;
+            if (grid.isEmpty(x, y)) grid.setMaterial(x, y, MAT.FILLER);
+        }
+    }
+}
+

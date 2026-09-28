@@ -2,6 +2,7 @@ import { MAT, PHASE_DESIGN, PHASE_LAUNCH, BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT } 
 import { PLACEABLE_MATERIALS } from './materials.js';
 import { computeCircleCells, computeSquareCells, floodFill } from './tools.js';
 import { PREBUILTS } from './prebuilts.js';
+import { serializeDesign, parseDesign, applyDesign, downloadDesign, pickDesignFile, autosaveDesign, loadAutosavedDesign, clearAutosavedDesign } from './designIO.js';
 
 // SVG cursors for shape/fill tools
 function svgCursor(svg, hotX, hotY) {
@@ -66,10 +67,12 @@ export class UI {
         this.maxUndo = 10;
 
         this._hudEl = null;
+        this._autosaveTimer = null;
 
         this.buildToolbar();
         this.bindCanvasEvents();
         this.bindKeyboardEvents();
+        window.addEventListener('beforeunload', () => this.flushAutosave());
     }
 
     // ----------------------------------------------------------------
@@ -190,6 +193,22 @@ export class UI {
         prebuiltBtn.addEventListener('click', () => this.showPrebuilts(prebuiltBtn));
         actionsDiv.appendChild(prebuiltBtn);
 
+        // Save design (browser download — no Node FS)
+        const saveBtn = document.createElement('button');
+        saveBtn.className = 'action-btn';
+        saveBtn.textContent = 'Save';
+        saveBtn.title = 'Download design as JSON';
+        saveBtn.addEventListener('click', () => this.saveDesignFile());
+        actionsDiv.appendChild(saveBtn);
+
+        // Load design (file picker)
+        const loadBtn = document.createElement('button');
+        loadBtn.className = 'action-btn';
+        loadBtn.textContent = 'Load';
+        loadBtn.title = 'Load design from JSON file';
+        loadBtn.addEventListener('click', () => this.loadDesignFile());
+        actionsDiv.appendChild(loadBtn);
+
         // Clear
         const clearBtn = document.createElement('button');
         clearBtn.className = 'action-btn';
@@ -198,6 +217,7 @@ export class UI {
             if (this.game.phase !== PHASE_DESIGN) return;
             this.saveSnapshot();
             this.game.clearGrid();
+            this.scheduleAutosave();
         });
         actionsDiv.appendChild(clearBtn);
 
@@ -257,6 +277,37 @@ export class UI {
         if (this.undoStack.length > this.maxUndo) this.undoStack.shift();
         this.redoStack = []; // new action invalidates redo history
         this.updateUndoRedoBtn();
+        this.scheduleAutosave();
+    }
+
+    scheduleAutosave() {
+        if (this.game.phase !== PHASE_DESIGN) return;
+        if (this._autosaveTimer) clearTimeout(this._autosaveTimer);
+        this._autosaveTimer = setTimeout(() => {
+            this._autosaveTimer = null;
+            autosaveDesign(this.game.buildGrid);
+        }, 250);
+    }
+
+    flushAutosave() {
+        if (this._autosaveTimer) {
+            clearTimeout(this._autosaveTimer);
+            this._autosaveTimer = null;
+        }
+        if (this.game.phase === PHASE_DESIGN) {
+            autosaveDesign(this.game.buildGrid);
+        }
+    }
+
+    /** Restore autosaved design if present. Returns true if a design was applied. */
+    tryRestoreAutosave() {
+        const design = loadAutosavedDesign();
+        if (!design) return false;
+        applyDesign(this.game.buildGrid, design);
+        this.undoStack = [];
+        this.redoStack = [];
+        this.updateUndoRedoBtn();
+        return true;
     }
 
     restoreGrid(snapshot) {
@@ -276,6 +327,7 @@ export class UI {
         if (this.redoStack.length > this.maxUndo) this.redoStack.shift();
         this.restoreGrid(this.undoStack.pop());
         this.updateUndoRedoBtn();
+        this.scheduleAutosave();
     }
 
     redo() {
@@ -284,6 +336,35 @@ export class UI {
         if (this.undoStack.length > this.maxUndo) this.undoStack.shift();
         this.restoreGrid(this.redoStack.pop());
         this.updateUndoRedoBtn();
+        this.scheduleAutosave();
+    }
+
+    // ----------------------------------------------------------------
+    // Load / Save (browser download + file picker)
+    // ----------------------------------------------------------------
+
+    saveDesignFile() {
+        if (this.game.phase !== PHASE_DESIGN) return;
+        const design = serializeDesign(this.game.buildGrid);
+        downloadDesign(design, 'firework-design.firework.json');
+    }
+
+    async loadDesignFile() {
+        if (this.game.phase !== PHASE_DESIGN) return;
+        try {
+            const text = await pickDesignFile();
+            const design = parseDesign(text);
+            this.saveSnapshot();
+            applyDesign(this.game.buildGrid, design);
+            this.undoStack = this.undoStack; // keep undo of prior state
+            this.updateUndoRedoBtn();
+            this.scheduleAutosave();
+        } catch (err) {
+            // User cancel or bad file — ignore cancel-like empties
+            if (err && /No file selected/i.test(String(err.message || err))) return;
+            console.warn('Load design failed:', err);
+            alert('Could not load design: ' + (err.message || err));
+        }
     }
 
     // ----------------------------------------------------------------
@@ -577,6 +658,7 @@ export class UI {
             item.addEventListener('click', () => {
                 this.saveSnapshot();
                 p.fn(this.game.buildGrid);
+                this.scheduleAutosave();
                 dropdown.remove();
             });
             dropdown.appendChild(item);
@@ -604,16 +686,22 @@ export class UI {
     showHud() {
         const el = document.getElementById('flight-stats');
         if (!el) return;
-        el.innerHTML = `
-            <span class="hud-lbl">HEIGHT</span> <span class="hud-val" data-k="height">0</span>
-            <span class="hud-lbl">PEAK</span> <span class="hud-val" data-k="peak">0</span>
-            <span class="hud-lbl">SPARKLES</span> <span class="hud-val" data-k="sparkles">0</span>
-            <span class="hud-lbl">DEBRIS</span> <span class="hud-val" data-k="debris">0</span>
-            <span class="hud-lbl">VEL</span> <span class="hud-val" data-k="vel">0</span>
-        `;
+        // Single-line game-HUD overlay (monospace), not boxed widgets
+        el.innerHTML = [
+            '<span class="hud-lbl">FPS</span> <span class="hud-val" data-k="fps">--</span>',
+            '<span class="hud-lbl">PEAK</span> <span class="hud-val" data-k="peak">0</span>',
+            '<span class="hud-lbl">SPARKLES</span> <span class="hud-val" data-k="sparkles">0</span>',
+            '<span class="hud-lbl">DEBRIS</span> <span class="hud-val" data-k="debris">0</span>',
+            '<span class="hud-lbl">VEL</span> <span class="hud-val" data-k="vel">0</span>',
+        ].join('  ');
         el.classList.add('visible');
         el.classList.remove('ruptured');
         this._hudEl = el;
+        // Cache value nodes — avoid querySelector every frame during launch
+        this._hudNodes = {};
+        for (const node of el.querySelectorAll('[data-k]')) {
+            this._hudNodes[node.getAttribute('data-k')] = node;
+        }
         if (this.game && this.game.resizeCanvas) this.game.resizeCanvas();
     }
 
@@ -624,6 +712,7 @@ export class UI {
             el.innerHTML = '';
         }
         this._hudEl = null;
+        this._hudNodes = null;
         // Remove any leftover overlay HUD from older builds
         const leftover = document.getElementById('flight-hud');
         if (leftover) leftover.remove();
@@ -632,11 +721,12 @@ export class UI {
 
     updateHud(flight) {
         if (!this._hudEl || !flight) return;
+        const nodes = this._hudNodes || {};
         const set = (k, v) => {
-            const node = this._hudEl.querySelector(`[data-k="${k}"]`);
+            const node = nodes[k];
             if (node) node.textContent = v;
         };
-        set('height', Math.round(flight.currentHeight));
+        if (flight.fps != null) set('fps', Math.round(flight.fps));
         set('peak', Math.round(flight.peakHeight));
         set('sparkles', flight.currentSparkles);
         set('debris', flight.currentDebris);

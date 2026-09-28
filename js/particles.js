@@ -24,6 +24,9 @@ export class ParticleSystem {
         this.grav = new Float32Array(MAX_PARTICLES);
         this.dragX = new Float32Array(MAX_PARTICLES);
         this.dragY = new Float32Array(MAX_PARTICLES);
+        // Hold ticks: particle stays put (no integrate) until hold reaches 0.
+        // Used to delay debris so early burst frames are sparkle-dominated.
+        this.hold = new Uint16Array(MAX_PARTICLES);
         // Ground plane Y (LAUNCHER top). Particles stop here instead of falling through.
         // null = no ground collision (design / unit tests without a pad).
         this.groundY = null;
@@ -51,6 +54,7 @@ export class ParticleSystem {
         const legacy = opts.drag;
         this.dragX[i] = opts.dragX != null ? opts.dragX : (legacy != null ? legacy : PARTICLE_DRAG_X);
         this.dragY[i] = opts.dragY != null ? opts.dragY : (legacy != null ? legacy : PARTICLE_DRAG_Y);
+        this.hold[i] = opts.holdTicks != null ? opts.holdTicks : 0;
     }
 
     update() {
@@ -60,20 +64,25 @@ export class ParticleSystem {
             this.px[i] = this.x[i];
             this.py[i] = this.y[i];
 
-            // Apply per-particle gravity and asymmetric drag (vx coasts longer)
-            this.vy[i] += this.grav[i];
-            this.vx[i] *= this.dragX[i];
-            this.vy[i] *= this.dragY[i];
+            if (this.hold[i] > 0) {
+                // Early-burst hold: freeze motion so siblings can expand first
+                this.hold[i]--;
+            } else {
+                // Apply per-particle gravity and asymmetric drag (vx coasts longer)
+                this.vy[i] += this.grav[i];
+                this.vx[i] *= this.dragX[i];
+                this.vy[i] *= this.dragY[i];
 
-            // Move
-            this.x[i] += this.vx[i];
-            this.y[i] += this.vy[i];
+                // Move
+                this.x[i] += this.vx[i];
+                this.y[i] += this.vy[i];
 
-            // Collide with ground plane (LAUNCHER top) — debris/sparkles stop, don't fall through
-            if (groundY != null && this.y[i] >= groundY) {
-                this.y[i] = groundY;
-                if (this.vy[i] > 0) this.vy[i] = 0;
-                this.vx[i] *= 0.7; // ground friction
+                // Collide with ground plane (LAUNCHER top) — debris/sparkles stop, don't fall through
+                if (groundY != null && this.y[i] >= groundY) {
+                    this.y[i] = groundY;
+                    if (this.vy[i] > 0) this.vy[i] = 0;
+                    this.vx[i] *= 0.7; // ground friction
+                }
             }
 
             // Age
@@ -100,6 +109,7 @@ export class ParticleSystem {
                     this.grav[i] = this.grav[this.count];
                     this.dragX[i] = this.dragX[this.count];
                     this.dragY[i] = this.dragY[this.count];
+                    this.hold[i] = this.hold[this.count];
                 }
             } else {
                 i++;

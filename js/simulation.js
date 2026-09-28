@@ -1,4 +1,4 @@
-import { MAT, HEAT_TRANSFER_RATE, FUSE_BURN_SPEED, FUSE_PROPAGATION_DELAY, POWDER_BURN_SPEED, RIGID_BODY_GRAVITY, SOFT_IMPULSE, PRESSURE_IMPULSE_SCALE, MAX_EJECT_IMPULSE, DEBRIS_IMPULSE_FACTOR, DEBRIS_GRAVITY, DEBRIS_DRAG_X, DEBRIS_DRAG_Y, DEBRIS_LIFETIME_MIN, DEBRIS_LIFETIME_MAX, CARDBOARD_IMPULSE_FALLOFF, DISINTEGRATE_IMPULSE, TEAR_IMPULSE, PARTICLE_SPARKLE, PARTICLE_DEBRIS } from './constants.js';
+import { MAT, HEAT_TRANSFER_RATE, FUSE_BURN_SPEED, FUSE_PROPAGATION_DELAY, POWDER_BURN_SPEED, RIGID_BODY_GRAVITY, SOFT_IMPULSE, PRESSURE_IMPULSE_SCALE, MAX_EJECT_IMPULSE, DEBRIS_IMPULSE_FACTOR, DEBRIS_GRAVITY, DEBRIS_DRAG_X, DEBRIS_DRAG_Y, DEBRIS_LIFETIME_MIN, DEBRIS_LIFETIME_MAX, DEBRIS_EARLY_HOLD_TICKS, CARDBOARD_IMPULSE_FALLOFF, DISINTEGRATE_IMPULSE, DISINTEGRATE_SOFT_SCALE, DISINTEGRATE_BASE_CHANCE, TEAR_IMPULSE, DEBRIS_SECONDARY_FLAKE_CHANCE, SPARKLE_EXPAND_REF_R, PARTICLE_SPARKLE, PARTICLE_DEBRIS } from './constants.js';
 import { MATERIALS } from './materials.js';
 import { RigidBodySystem } from './rigidBody.js';
 import { PressureSystem } from './pressure.js';
@@ -25,6 +25,13 @@ export class Simulation {
         // Reusable buffer for heat spreading (allocated on first use)
         this._tempBuffer = null;
         this._tempBufferSize = 0;
+
+        // Filler ignition queue — survives the heat temp-buffer so tissue-paper
+        // burn can spread cell-by-cell without same-tick overwrites wiping it.
+        this._pendingFillerIgnite = new Set();
+        // Powder/fuse→powder ignition queue — avoids L→R same-tick cascade bias
+        // when burnPowder writes neighbor temps during a left-to-right scan.
+        this._pendingPowderIgnite = new Set();
 
         // Rigid body and pressure systems
         this.rigidBodies = new RigidBodySystem(grid);
@@ -100,17 +107,16 @@ export class Simulation {
         const wasRuptured = this.hasRuptured;
         this.updateFire();
 
-        // 4. Pressure and thrust (disabled after rupture to prevent secondary launch)
-        if (!this.hasRuptured) {
-            this.pressure.update();
-        }
+        // 4. Pressure and thrust (per-group: detonated groups skipped inside PressureSystem)
+        this.pressure.update();
 
         // 5. Process detonations (from sparkle ignition OR pressure rupture)
         this.detonateGroups();
 
-        // Clear gas on the tick rupture first occurs
+        // Clear free (non-enclosed) gas once when the first shell ruptures —
+        // remaining live groups keep their enclosed chamber gas.
         if (this.hasRuptured && !wasRuptured) {
-            this.clearAllGas();
+            this.clearUnenclosedGas();
         }
 
         // 5. Apply gravity to rigid body groups
@@ -133,8 +139,10 @@ export class Simulation {
                 }
             }
             const enclosed = this.rigidBodies.findEnclosedCells(group, virtualWalls);
+            group.enclosedCells = enclosed;
             for (const cell of enclosed) {
                 this.enclosedSet.add(cell.y * w + cell.x);
+                this.grid.groupId[this.grid.index(cell.x, cell.y)] = group.id;
             }
         }
 
@@ -164,6 +172,25 @@ export class Simulation {
         const w = grid.width;
         const minY = this.activeMinY;
         const maxY = this.activeMaxY;
+
+        // Apply queued filler / powder ignitions before heat buffer rebuild
+        if (this._pendingFillerIgnite.size > 0) {
+            const ign = MATERIALS[MAT.FILLER].ignitionTemp;
+            for (const i of this._pendingFillerIgnite) {
+                if (grid.materialId[i] === MAT.FILLER) {
+                    grid.temperature[i] = Math.max(grid.temperature[i], ign);
+                }
+            }
+            this._pendingFillerIgnite.clear();
+        }
+        if (this._pendingPowderIgnite.size > 0) {
+            for (const i of this._pendingPowderIgnite) {
+                if (grid.materialId[i] === MAT.BLACK_POWDER) {
+                    grid.temperature[i] = Math.max(grid.temperature[i], 2.0);
+                }
+            }
+            this._pendingPowderIgnite.clear();
+        }
 
         // First pass: spread heat from hot cells to neighbors
         // Use a temp buffer so heat doesn't cascade in one frame
@@ -264,6 +291,18 @@ export class Simulation {
                 }
             }
         }
+
+        // Apply queued powder ignitions at end of tick (symmetric — no L→R cascade).
+        // Combustion of newly lit powder waits until the next tick's heat/burn pass
+        // so adjacent sparkles still get heated before powder turns to gas.
+        if (this._pendingPowderIgnite.size > 0) {
+            for (const i of this._pendingPowderIgnite) {
+                if (grid.materialId[i] === MAT.BLACK_POWDER) {
+                    grid.temperature[i] = Math.max(grid.temperature[i], 2.0);
+                }
+            }
+            this._pendingPowderIgnite.clear();
+        }
     }
 
     burnFuse(x, y, i) {
@@ -279,8 +318,8 @@ export class Simulation {
                 const nMatId = grid.materialId[ni];
                 if (nMatId === MAT.FUSE && grid.temperature[ni] < 1.0) {
                     grid.temperature[ni] = 1.0;
-                } else if (nMatId === MAT.BLACK_POWDER && grid.temperature[ni] < 2.0) {
-                    grid.temperature[ni] = 2.0;
+                } else if (nMatId === MAT.BLACK_POWDER) {
+                    this._pendingPowderIgnite.add(ni);
                 }
             }
         }
@@ -296,13 +335,13 @@ export class Simulation {
         const grid = this.grid;
         grid.temperature[i] += POWDER_BURN_SPEED;
 
-        // Burning powder directly ignites adjacent powder cells
+        // Queue adjacent powder for next-tick ignition (no same-tick L→R cascade).
         const neighbors = [[x-1, y], [x+1, y], [x, y-1], [x, y+1]];
         for (const [nx, ny] of neighbors) {
             if (!grid.inBounds(nx, ny)) continue;
             const ni = grid.index(nx, ny);
-            if (grid.materialId[ni] === MAT.BLACK_POWDER && grid.temperature[ni] < 2.0) {
-                grid.temperature[ni] = 2.0;
+            if (grid.materialId[ni] === MAT.BLACK_POWDER) {
+                this._pendingPowderIgnite.add(ni);
             }
             // Burning powder directly ignites adjacent fuse ends.
             // A fuse "end" has no fuse in the 3 cells below it.
@@ -345,104 +384,115 @@ export class Simulation {
         }
     }
 
-    // Filler vanishes immediately when ignited — no gas, no particles.
-    // Flash-burns the whole connected filler blob so packing clears in one wave
-    // (avoids same-tick heat-buffer overwriting a cell-by-cell cascade).
-    // Does not ignite sparkles; burst charge / detonation handles those.
+    // Filler burns like tissue paper: progressive char over a few ticks, then
+    // vanishes. Spreads via a pending-ignition queue (not same-tick temp writes,
+    // which the heat buffer would overwrite). No gas, no particles; no sparkles.
     burnFiller(x, y, i) {
         const grid = this.grid;
-        const stack = [[x, y]];
-        while (stack.length > 0) {
-            const [cx, cy] = stack.pop();
-            if (!grid.inBounds(cx, cy)) continue;
-            const ci = grid.index(cx, cy);
-            if (grid.materialId[ci] !== MAT.FILLER) continue;
+        grid.temperature[i] += MATERIALS[MAT.FILLER].burnRate;
 
-            grid.materialId[ci] = MAT.EMPTY;
-            grid.temperature[ci] = 0;
-            grid.lifetime[ci] = 0;
+        // Queue orthogonal filler neighbors to ignite on the next tick
+        if (grid.lifetime[i] >= 1) {
+            const neighbors = [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]];
+            for (const [nx, ny] of neighbors) {
+                if (!grid.inBounds(nx, ny)) continue;
+                const ni = grid.index(nx, ny);
+                if (grid.materialId[ni] === MAT.FILLER) {
+                    this._pendingFillerIgnite.add(ni);
+                }
+            }
+        }
 
-            stack.push([cx - 1, cy], [cx + 1, cy], [cx, cy - 1], [cx, cy + 1]);
+        // Short char lifetime — still fast, but visible progressive burn
+        if (grid.lifetime[i] > 3) {
+            grid.materialId[i] = MAT.EMPTY;
+            grid.temperature[i] = 0;
+            grid.lifetime[i] = 0;
         }
     }
 
     explodeSparkle(x, y, i, mat) {
         const grid = this.grid;
 
-        // Convert sparkle to free particle with outward velocity
-        // Find center and velocity of the enclosing group
-        let cx = x, cy = y;
-        let groupVelX = 0, groupVelY = 0;
+        // Find enclosing group (for detonation / homologous eject)
+        let cx = x + 0.5, cy = y + 0.5;
+        let groupVelX = 0, groupVelY = 0, groupOmega = 0;
         const gi = grid.groupId[i];
+
+        // Mark enclosing group for detonation (fallback: nearest live group by CoM)
+        let target = null;
         if (gi !== -1) {
             for (const group of this.rigidBodies.groups) {
-                if (group.id === gi) {
-                    let sumX = 0, sumY = 0;
-                    for (const cell of group.cells) {
-                        sumX += cell.x;
-                        sumY += cell.y;
-                    }
-                    cx = sumX / group.cells.length;
-                    cy = sumY / group.cells.length;
+                if (group.id === gi && !group.detonated) {
+                    target = group;
+                    this.rigidBodies.recomputeMassProperties(group);
+                    cx = group.comX;
+                    cy = group.comY;
                     groupVelX = group.velX || 0;
                     groupVelY = group.velY || 0;
+                    groupOmega = group.omega || 0;
                     break;
                 }
             }
         }
+        if (!target) {
+            let bestD = Infinity;
+            for (const group of this.rigidBodies.groups) {
+                if (group.detonated || group.cells.length === 0) continue;
+                this.rigidBodies.recomputeMassProperties(group);
+                const d = Math.hypot(group.comX - (x + 0.5), group.comY - (y + 0.5));
+                if (d < bestD && d < 40) {
+                    bestD = d;
+                    target = group;
+                    cx = group.comX;
+                    cy = group.comY;
+                    groupVelX = group.velX || 0;
+                    groupVelY = group.velY || 0;
+                    groupOmega = group.omega || 0;
+                }
+            }
+        }
 
-        // Soft ignition: mild outward push + shell velocity (not a fixed radial eject)
-        const dx = x - cx;
-        const dy = y - cy;
-        const dist = Math.hypot(dx, dy) || 1;
-        const dirX = dx / dist;
-        const dirY = dy / dist;
-        const jitter = (Math.random() - 0.5) * 0.5;
-        const jx = -dirY * jitter;
-        const jy = dirX * jitter;
-        const impulse = SOFT_IMPULSE * (0.55 + Math.random() * 0.55);
-
-        this.particles.add(
-            x, y,
-            (dirX + jx) * impulse + groupVelX,
-            (dirY + jy) * impulse + groupVelY,
-            mat.sparkleColor[0], mat.sparkleColor[1], mat.sparkleColor[2],
-            (mat.sparkleLife || 120) * 1.15,
-            2.2 + Math.random() * 2.8,
-            true,
-            { kind: PARTICLE_SPARKLE }
-        );
-
-        // Remove sparkle from grid
-        grid.materialId[i] = MAT.EMPTY;
-        grid.temperature[i] = 0;
-        grid.lifetime[i] = 0;
-
-        // Heat neighbors to trigger chain reaction
+        // Heat neighbors to trigger chain / light cardboard
         const neighbors = [[x-1,y],[x+1,y],[x,y-1],[x,y+1]];
         for (const [nx, ny] of neighbors) {
             if (!grid.inBounds(nx, ny)) continue;
             const ni = grid.index(nx, ny);
             const nMat = grid.materialId[ni];
-            // Heat sparkles and powder to trigger chain reaction
             if (MATERIALS[nMat] && MATERIALS[nMat].sparkleColor) {
                 grid.temperature[ni] = Math.max(grid.temperature[ni], 3.0);
             }
-            // Heat adjacent cardboard (detonation will destroy the whole shell)
             if (nMat === MAT.CARDBOARD) {
                 grid.temperature[ni] = Math.max(grid.temperature[ni], 5.0);
             }
         }
 
-        // Mark enclosing group for detonation
-        if (gi !== -1) {
-            for (const group of this.rigidBodies.groups) {
-                if (group.id === gi && !group.detonated) {
-                    group.pendingDetonation = true;
-                    break;
-                }
-            }
+        // Inside a shell: defer eject to detonateGroups so ALL sparkles share one
+        // homologous burst (early soft ejects were punching holes in painted patterns).
+        if (target && !target.detonated) {
+            target.pendingDetonation = true;
+            return;
         }
+
+        // Free sparkle (no enclosing shell): eject individually, no random jitter on k
+        const dx = x + 0.5 - cx;
+        const dy = y + 0.5 - cy;
+        const impulse = SOFT_IMPULSE;
+        const { vx, vy } = this._sparkleEjectVelocity(dx, dy, impulse, groupVelX, groupVelY, groupOmega);
+
+        this.particles.add(
+            x + 0.5, y + 0.5,
+            vx, vy,
+            mat.sparkleColor[0], mat.sparkleColor[1], mat.sparkleColor[2],
+            (mat.sparkleLife || 90) * 1.35,
+            3.2 + Math.random() * 3.2,
+            true,
+            { kind: PARTICLE_SPARKLE }
+        );
+
+        grid.materialId[i] = MAT.EMPTY;
+        grid.temperature[i] = 0;
+        grid.lifetime[i] = 0;
     }
 
     // Impulse magnitude from overpressure (hard) vs soft sparkle-chain ignition
@@ -460,21 +510,61 @@ export class Simulation {
         return Math.min(MAX_EJECT_IMPULSE, Math.max(SOFT_IMPULSE * 0.7, impulse));
     }
 
-    // Push vector: outward from burst center + tangential jitter, scaled by impulse
-    _pushVelocity(dx, dy, impulse, groupVelX, groupVelY, spread = 0.55) {
+    // Push vector: outward from burst center + optional tangential jitter, scaled by impulse.
+    // When omega is provided, adds body spin contribution ω × r (2D: (-ω*ry, ω*rx)).
+    _pushVelocity(dx, dy, impulse, groupVelX, groupVelY, spread = 0.55, omega = 0) {
         const dist = Math.hypot(dx, dy) || 1;
         let dirX = dx / dist;
         let dirY = dy / dist;
-        // Tangential jitter so chunks don't fly in perfect rings
-        const j = (Math.random() - 0.5) * spread;
-        const jx = -dirY * j;
-        const jy = dirX * j;
-        dirX += jx;
-        dirY += jy;
+        if (spread > 0) {
+            const j = (Math.random() - 0.5) * spread;
+            const jx = -dirY * j;
+            const jy = dirX * j;
+            dirX += jx;
+            dirY += jy;
+        }
         const mag = impulse * (0.65 + Math.random() * 0.7);
+        const spinVx = -omega * dy;
+        const spinVy = omega * dx;
         return {
-            vx: dirX * mag + groupVelX,
-            vy: dirY * mag + groupVelY,
+            vx: dirX * mag + groupVelX + spinVx,
+            vy: dirY * mag + groupVelY + spinVy,
+        };
+    }
+
+    // Debris eject: homologous expansion like sparkles so torn pieces spray outward /
+    // travel farther (inherit shell vel + ω×r). Slightly weaker k + tangential jitter
+    // keeps shards readable without muddying painted sparkle spokes.
+    _debrisEjectVelocity(dx, dy, impulse, groupVelX, groupVelY, omega = 0) {
+        const refR = SPARKLE_EXPAND_REF_R * 1.12;
+        const k = impulse / refR;
+        const speedJitter = 0.88 + Math.random() * 0.28;
+        const dist = Math.hypot(dx, dy) || 1;
+        const j = (Math.random() - 0.5) * 0.4;
+        const jx = (-dy / dist) * j * impulse * 0.18;
+        const jy = (dx / dist) * j * impulse * 0.18;
+        const spinVx = -omega * dy;
+        const spinVy = omega * dx;
+        return {
+            vx: dx * k * speedJitter + groupVelX + spinVx + jx,
+            vy: dy * k * speedJitter + groupVelY + spinVy + jy,
+        };
+    }
+
+    // Pattern-preserving sparkle eject: homologous expansion (v ∝ r) + shell vel + ω×r.
+    // Constant-speed radial eject warps painted shapes; v = k·r keeps them recognizable.
+    // k = impulse / SPARKLE_EXPAND_REF_R (smaller refR → stronger, clearer expansion).
+    _sparkleEjectVelocity(dx, dy, impulse, groupVelX, groupVelY, omega = 0) {
+        const refR = SPARKLE_EXPAND_REF_R;
+        const k = impulse / refR;
+        // Subtle flight variation: per-sparkle speed jitter (±8%) keeps painted
+        // spoke angles intact while making trails look less uniform.
+        const speedJitter = 0.95 + Math.random() * 0.10; // ±5%
+        const spinVx = -omega * dy;
+        const spinVy = omega * dx;
+        return {
+            vx: dx * k * speedJitter + groupVelX + spinVx,
+            vy: dy * k * speedJitter + groupVelY + spinVy,
         };
     }
 
@@ -487,31 +577,38 @@ export class Simulation {
 
             const enclosed = group.enclosedCells || [];
 
-            // Compute center for outward push (use all group cells for better center)
-            let cx = 0, cy = 0, totalCells = 0;
-            for (const cell of group.cells) { cx += cell.x; cy += cell.y; totalCells++; }
-            for (const cell of enclosed) { cx += cell.x; cy += cell.y; totalCells++; }
-            if (totalCells > 0) { cx /= totalCells; cy /= totalCells; }
+            this.rigidBodies.recomputeMassProperties(group);
+            const cx = group.comX;
+            const cy = group.comY;
 
             const groupVelX = group.velX || 0;
             const groupVelY = group.velY || 0;
+            const groupOmega = group.omega || 0;
             const impulse = this._burstImpulse(group, enclosed);
             const debrisImpulse = impulse * DEBRIS_IMPULSE_FACTOR;
+            // Vaporize decision uses a milder scale so raising eject push does not
+            // erase the whole shell — leftover mid/far walls stay as torn solid.
+            const vaporizeImpulse = impulse * 0.5;
 
-            // Cardboard response by local impulse (distance falloff from blast center):
-            // high → disintegrate (remove, no particle); mid/low → tear into debris (far = weaker push)
+            // Cardboard: near-blast vaporize; residual mid/far tear into solid shards that
+            // spray outward like sparkles (homologous push + shell vel) — not just delete more.
             for (const cell of group.cells) {
                 const i = grid.index(cell.x, cell.y);
                 if (grid.materialId[i] !== MAT.CARDBOARD) continue;
 
-                const dx = cell.x - cx;
-                const dy = cell.y - cy;
+                const dx = cell.x + 0.5 - cx;
+                const dy = cell.y + 0.5 - cy;
                 const dist = Math.hypot(dx, dy);
                 const falloff = 1 / (1 + (dist / CARDBOARD_IMPULSE_FALLOFF) ** 2);
-                const localImpulse = debrisImpulse * falloff;
+                const localImpulse = vaporizeImpulse * falloff;
 
-                if (localImpulse >= DISINTEGRATE_IMPULSE) {
-                    // Near blast: vaporize — no debris visual
+                // Hard vaporize near blast; modest soft chance elsewhere (capped) so
+                // most cardboard becomes residual torn solid that sprays outward.
+                const softP = Math.min(
+                    0.35,
+                    DISINTEGRATE_BASE_CHANCE + 0.25 * localImpulse / (localImpulse + DISINTEGRATE_SOFT_SCALE)
+                );
+                if (localImpulse >= DISINTEGRATE_IMPULSE || Math.random() < softP) {
                     grid.materialId[i] = MAT.EMPTY;
                     grid.temperature[i] = 0;
                     grid.groupId[i] = -1;
@@ -519,130 +616,136 @@ export class Simulation {
                     continue;
                 }
 
-                // Mid/low impulse: tear into debris (far/low gets weak push; always remove cell)
                 grid.materialId[i] = MAT.EMPTY;
                 grid.temperature[i] = 0;
                 grid.groupId[i] = -1;
 
-                const ejectImpulse = Math.max(localImpulse, TEAR_IMPULSE * 0.5);
-                const { vx, vy } = this._pushVelocity(dx, dy, ejectImpulse, groupVelX, groupVelY, 0.7);
+                // Homologous outward spray (like sparkles) so debris travels farther
+                const { vx, vy } = this._debrisEjectVelocity(
+                    dx, dy, debrisImpulse, groupVelX, groupVelY, groupOmega
+                );
 
-                // Cardboard brown with slight char variation — chunky pixel debris
-                const shade = 0.75 + Math.random() * 0.35;
-                const br = Math.floor(139 * shade);
-                const bg = Math.floor(105 * shade);
-                const bb = Math.floor(20 * shade);
-                const lit = Math.random() < 0.28;
+                const shade = 0.55 + Math.random() * 0.3;
+                const br = Math.floor(120 * shade);
+                const bg = Math.floor(90 * shade);
+                const bb = Math.floor(18 * shade);
+                const lit = Math.random() < 0.12;
                 const life = DEBRIS_LIFETIME_MIN + Math.floor(Math.random() * (DEBRIS_LIFETIME_MAX - DEBRIS_LIFETIME_MIN));
 
                 this.particles.add(
                     cell.x, cell.y,
                     vx, vy,
-                    lit ? Math.min(255, br + 80) : br,
-                    lit ? Math.min(255, bg + 30) : bg,
-                    lit ? Math.min(255, bb + 10) : bb,
+                    lit ? Math.min(255, br + 50) : br,
+                    lit ? Math.min(255, bg + 20) : bg,
+                    lit ? Math.min(255, bb + 8) : bb,
                     life,
-                    2.4 + Math.random() * 2.8,
+                    1.8 + Math.random() * 2.2, // solid torn chunk (readable shard)
                     false,
                     {
                         kind: PARTICLE_DEBRIS,
                         gravity: DEBRIS_GRAVITY,
                         dragX: DEBRIS_DRAG_X,
                         dragY: DEBRIS_DRAG_Y,
+                        holdTicks: DEBRIS_EARLY_HOLD_TICKS,
                     }
                 );
 
-                // Extra shard when local impulse is still fairly strong
-                if (localImpulse > TEAR_IMPULSE * 2 && Math.random() < 0.45) {
-                    const { vx: vx2, vy: vy2 } = this._pushVelocity(
-                        dx + (Math.random() - 0.5),
-                        dy + (Math.random() - 0.5),
-                        localImpulse * 0.7,
-                        groupVelX, groupVelY, 0.9
+                // Rare secondary flakes — inherit same homologous spray
+                if (localImpulse > TEAR_IMPULSE * 2 && Math.random() < DEBRIS_SECONDARY_FLAKE_CHANCE) {
+                    const { vx: vx2, vy: vy2 } = this._debrisEjectVelocity(
+                        dx + (Math.random() - 0.5) * 0.5,
+                        dy + (Math.random() - 0.5) * 0.5,
+                        debrisImpulse * 0.7,
+                        groupVelX, groupVelY, groupOmega
                     );
                     this.particles.add(
-                        cell.x + (Math.random() - 0.5) * 0.8,
-                        cell.y + (Math.random() - 0.5) * 0.8,
+                        cell.x + (Math.random() - 0.5) * 0.5,
+                        cell.y + (Math.random() - 0.5) * 0.5,
                         vx2, vy2,
-                        Math.floor(br * 0.9), Math.floor(bg * 0.9), Math.floor(bb * 0.9),
-                        life * 0.85,
-                        1.4 + Math.random() * 1.6,
+                        Math.floor(br * 0.85), Math.floor(bg * 0.85), Math.floor(bb * 0.85),
+                        life * 0.8,
+                        1.2 + Math.random() * 1.4,
                         false,
                         {
                             kind: PARTICLE_DEBRIS,
                             gravity: DEBRIS_GRAVITY,
                             dragX: DEBRIS_DRAG_X,
                             dragY: DEBRIS_DRAG_Y,
+                            holdTicks: DEBRIS_EARLY_HOLD_TICKS,
                         }
                     );
                 }
             }
 
-            // Eject enclosed sparkles with pressure-scaled impulse (soft vs hard)
+            // Pattern-preserving sparkle eject: true cell positions → coherent radial + ω×r
             for (const cell of enclosed) {
                 const i = grid.index(cell.x, cell.y);
                 const matId = grid.materialId[i];
                 const mat = MATERIALS[matId];
 
                 if (mat && mat.sparkleColor) {
-                    const dx = cell.x - cx;
-                    const dy = cell.y - cy;
-                    const { vx, vy } = this._pushVelocity(dx, dy, impulse, groupVelX, groupVelY, 0.6);
+                    const dx = cell.x + 0.5 - cx;
+                    const dy = cell.y + 0.5 - cy;
+                    const { vx, vy } = this._sparkleEjectVelocity(
+                        dx, dy, impulse, groupVelX, groupVelY, groupOmega
+                    );
 
+                    // Spawn at cell centers so position + radial vel stay homologous
+                    const sx = cell.x + 0.5;
+                    const sy = cell.y + 0.5;
+                    const life = (mat.sparkleLife || 90) * 1.55;
+                    const size = 3.6 + Math.random() * 3.4;
                     this.particles.add(
-                        cell.x, cell.y,
+                        sx, sy,
                         vx, vy,
                         mat.sparkleColor[0], mat.sparkleColor[1], mat.sparkleColor[2],
-                        (mat.sparkleLife || 120) * 1.25,
-                        2.8 + Math.random() * 3.5,
+                        life,
+                        size,
                         true,
                         { kind: PARTICLE_SPARKLE }
                     );
 
-                    // Extra micro-sparkles inherit a fraction of the same push
-                    for (let k = 0; k < 2; k++) {
-                        const { vx: vx2, vy: vy2 } = this._pushVelocity(
-                            dx + (Math.random() - 0.5) * 2,
-                            dy + (Math.random() - 0.5) * 2,
-                            impulse * (0.35 + Math.random() * 0.45),
-                            groupVelX, groupVelY, 1.0
-                        );
-                        this.particles.add(
-                            cell.x + (Math.random() - 0.5) * 1.5,
-                            cell.y + (Math.random() - 0.5) * 1.5,
-                            vx2, vy2,
-                            Math.min(255, mat.sparkleColor[0] + 40),
-                            Math.min(255, mat.sparkleColor[1] + 40),
-                            Math.min(255, mat.sparkleColor[2] + 40),
-                            40 + Math.floor(Math.random() * 50),
-                            1.0 + Math.random() * 1.6,
-                            true,
-                            { kind: PARTICLE_SPARKLE }
-                        );
-                    }
+                    // Bright twin on SAME homologous velocity (additive bloom, no muddy half-rate)
+                    this.particles.add(
+                        sx, sy,
+                        vx, vy,
+                        Math.min(255, mat.sparkleColor[0] + 55),
+                        Math.min(255, mat.sparkleColor[1] + 55),
+                        Math.min(255, mat.sparkleColor[2] + 55),
+                        life * 0.55,
+                        size * 0.55,
+                        true,
+                        { kind: PARTICLE_SPARKLE }
+                    );
 
                     grid.materialId[i] = MAT.EMPTY;
                     grid.temperature[i] = 0;
                     grid.lifetime[i] = 0;
-                } else if (matId === MAT.GAS || matId === MAT.FILLER) {
+                } else if (matId === MAT.GAS || matId === MAT.FILLER || matId === MAT.BLACK_POWDER) {
                     grid.materialId[i] = MAT.EMPTY;
                     grid.temperature[i] = 0;
                     grid.lifetime[i] = 0;
+                } else if (matId === MAT.FUSE) {
+                    // Fuse in the bursting chamber ignites; leave for fire update if desired
+                    grid.temperature[i] = Math.max(grid.temperature[i], 1.0);
                 }
             }
 
-            // Central white-hot flash — soft for low impulse, punchier for hard
-            const flashN = 12 + Math.floor(Math.min(1, impulse / MAX_EJECT_IMPULSE) * 20);
+            // Blast impulse + fuse ignition on nearby surviving rigid bodies (staged pods)
+            this.blastNearbyBodies(group, cx, cy, impulse);
+
+            // Central white-hot flash (kept modest so painted pattern stays readable)
+            const flashN = 6 + Math.floor(Math.min(1, impulse / MAX_EJECT_IMPULSE) * 10);
             for (let k = 0; k < flashN; k++) {
                 const a = Math.random() * Math.PI * 2;
-                const s = impulse * (0.12 + Math.random() * 0.4);
+                const s = impulse * (0.08 + Math.random() * 0.22);
                 this.particles.add(
                     cx, cy,
                     Math.cos(a) * s + groupVelX,
                     Math.sin(a) * s + groupVelY,
                     255, 245, 220,
-                    18 + Math.floor(Math.random() * 22),
-                    3.5 + Math.random() * 4.5,
+                    12 + Math.floor(Math.random() * 14),
+                    2.2 + Math.random() * 2.8,
                     false,
                     { kind: PARTICLE_SPARKLE }
                 );
@@ -652,6 +755,58 @@ export class Simulation {
             this.burstCenterX = cx;
             this.burstCenterY = cy;
             this.burstJustHappened = true;
+        }
+    }
+
+    // Push / spin nearby free rigid bodies and light their fuses (staged fireworks)
+    blastNearbyBodies(sourceGroup, cx, cy, impulse) {
+        const grid = this.grid;
+        // Reach + impulse tuned for ~2× Staged Shells pods sitting farther from center
+        const blastRadius = 70;
+        const impulseScale = impulse * 3.6;
+
+        for (const other of this.rigidBodies.groups) {
+            if (other.id === sourceGroup.id || other.detonated) continue;
+            this.rigidBodies.recomputeMassProperties(other);
+
+            const dx = other.comX - cx;
+            const dy = other.comY - cy;
+            const dist = Math.hypot(dx, dy) || 1;
+            if (dist > blastRadius) continue;
+
+            const falloff = 1 / (1 + (dist / 22) ** 2);
+            const mag = impulseScale * falloff;
+            const jx = (dx / dist) * mag;
+            const jy = (dy / dist) * mag;
+
+            // Apply at CoM for linear; add slight offset torque from asymmetric exposure
+            this.rigidBodies.applyImpulseAt(other, other.comX, other.comY, jx, jy);
+
+            // Extra angular kick from nearest cell offset
+            let nearest = other.cells[0];
+            let nearestD = Infinity;
+            for (const c of other.cells) {
+                const d = Math.hypot(c.x + 0.5 - cx, c.y + 0.5 - cy);
+                if (d < nearestD) { nearestD = d; nearest = c; }
+            }
+            if (nearest) {
+                const side = ((nearest.x + 0.5 - cx) * dy - (nearest.y + 0.5 - cy) * dx) / dist;
+                other.omega += (side * 0.08 * mag) / Math.max(1, other.inertia);
+            }
+
+            // Ignite fuse cells belonging to / enclosed by the nearby body
+            const otherEnclosed = other.enclosedCells || this.rigidBodies.findEnclosedCells(other);
+            const heatTargets = [...other.cells, ...otherEnclosed];
+            for (const cell of heatTargets) {
+                const i = grid.index(cell.x, cell.y);
+                if (grid.materialId[i] === MAT.FUSE) {
+                    grid.temperature[i] = Math.max(grid.temperature[i], 1.0);
+                }
+                // Also warm powder slightly so a fuse-lit pod can chain
+                if (grid.materialId[i] === MAT.BLACK_POWDER) {
+                    grid.temperature[i] = Math.max(grid.temperature[i], 0.5);
+                }
+            }
         }
     }
 
@@ -674,6 +829,24 @@ export class Simulation {
         const w = grid.width;
         for (let y = this.activeMinY; y <= this.activeMaxY; y++) {
             for (let x = 0; x < w; x++) {
+                const gi = grid.index(x, y);
+                if (grid.materialId[gi] === MAT.GAS) {
+                    grid.materialId[gi] = MAT.EMPTY;
+                    grid.temperature[gi] = 0;
+                    grid.lifetime[gi] = 0;
+                }
+            }
+        }
+    }
+
+    // Clear only free (non-enclosed) gas so surviving staged pods keep chamber pressure
+    clearUnenclosedGas() {
+        const grid = this.grid;
+        const w = grid.width;
+        for (let y = this.activeMinY; y <= this.activeMaxY; y++) {
+            for (let x = 0; x < w; x++) {
+                const key = y * w + x;
+                if (this.enclosedSet && this.enclosedSet.has(key)) continue;
                 const gi = grid.index(x, y);
                 if (grid.materialId[gi] === MAT.GAS) {
                     grid.materialId[gi] = MAT.EMPTY;

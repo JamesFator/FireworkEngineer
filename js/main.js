@@ -28,17 +28,22 @@ class Game {
         // UI (must be created after canvas is set)
         this.ui = new UI(this);
 
-        // First-run hook: empty canvas → load Star Burst so the first 10s aren't blank
-        if (this._buildIsEmpty()) {
-            loadStarBurst(this.buildGrid);
+        // Restore autosaved design if any; else first-run Star Burst so the canvas isn't blank
+        if (!this.ui.tryRestoreAutosave()) {
+            if (this._buildIsEmpty()) {
+                loadStarBurst(this.buildGrid);
+            }
         }
 
         // Sizing
         this.resizeCanvas();
         window.addEventListener('resize', () => this.resizeCanvas());
 
-        // Start loop
+        // Start loop + FPS metering (smoothed)
         this.lastTime = performance.now();
+        this._fps = 60;
+        this._fpsFrames = 0;
+        this._fpsWindowStart = this.lastTime;
         requestAnimationFrame((t) => this.loop(t));
     }
 
@@ -53,6 +58,7 @@ class Game {
             ruptured: false,
             ruptureHeight: 0,
             launchTick: 0,
+            fps: 0,
         };
     }
 
@@ -242,23 +248,31 @@ class Game {
         }
 
         let heightAboveGround;
+        const trackedHeight = groundY - highestY;
         const particleSpread = MAX_EJECT_IMPULSE * MAX_EJECT_IMPULSE / (2 * PARTICLE_GRAVITY);
+        const exitedTop = highestGroupY < 10 && burstTick === -1;
 
         if (burstTick !== -1) {
             // Burst observed — use actual tracked peak (includes particle positions)
-            heightAboveGround = groundY - highestY;
-        } else if (peakVel > 0.5) {
-            // Shell exited grid without bursting — extrapolate from max velocity
-            const totalFlight = peakVel * peakVel / (2 * RIGID_BODY_GRAVITY);
-            heightAboveGround = totalFlight + particleSpread;
+            heightAboveGround = trackedHeight;
+        } else if (exitedTop && peakVel > 0.5) {
+            // Shell left the pre-sim grid still intact — extrapolate coast height only
+            // (do NOT add burst particle spread; there was no burst)
+            heightAboveGround = peakVel * peakVel / (2 * RIGID_BODY_GRAVITY);
+        } else if (trackedHeight > 20 || peakVel > 0.5) {
+            // Peaked inside the grid without bursting (e.g. Test Rocket)
+            heightAboveGround = Math.max(trackedHeight, peakVel * peakVel / (2 * RIGID_BODY_GRAVITY));
         } else {
             return null;
         }
 
-        // Minimum height so the camera isn't uselessly tight
-        heightAboveGround = Math.max(heightAboveGround, 300);
+        // Modest padding above observed/extrapolated peak — not a huge hardcoded world
+        const pad = Math.max(40, Math.floor(heightAboveGround * 0.12));
+        heightAboveGround = heightAboveGround + pad;
+        // Floor only for tiny hops so the view isn't unusably tight
+        heightAboveGround = Math.max(heightAboveGround, 120);
 
-        return { totalHeight: heightAboveGround };
+        return { totalHeight: heightAboveGround, burst: burstTick !== -1, particleSpread };
     }
 
     startLaunch() {
@@ -375,11 +389,21 @@ class Game {
         f.velocity = maxUp;
         if (height > f.peakHeight) f.peakHeight = height;
         if (sparkles > f.peakParticles) f.peakParticles = sparkles;
+        f.fps = this._fps || 0;
 
         this.ui.updateHud(f);
     }
 
     loop(time) {
+        // Measured display FPS (animation frames / wall time)
+        this._fpsFrames++;
+        const fpsElapsed = time - this._fpsWindowStart;
+        if (fpsElapsed >= 400) {
+            this._fps = (this._fpsFrames * 1000) / fpsElapsed;
+            this._fpsFrames = 0;
+            this._fpsWindowStart = time;
+            if (this.phase === PHASE_LAUNCH) this.flight.fps = this._fps;
+        }
         this.lastTime = time;
 
         try {
