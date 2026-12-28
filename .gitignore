@@ -1,0 +1,9 @@
+# macOS
+.DS_Store
+
+# Claude: local settings and output folder
+.claude/
+Claude outputs/
+
+# Python
+__pycache__/
