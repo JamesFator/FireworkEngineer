@@ -1,6 +1,8 @@
 # Firework Engineer
 
-![Three rockets bursting over the skyline and the lake](docs/screenshots/hero.png)
+<p align="center">
+  <img src="docs/screenshots/launch.gif" width="640" height="360" alt="A star-shaped firework drawn on the bench, launched, and bursting into a red and gold star">
+</p>
 
 Draw a firework in cross-section, light the fuse and see what it does. Nothing flies unless your design makes thrust, and nothing opens at the right moment unless your fuse says so. Working out why is the game.
 
@@ -15,6 +17,8 @@ python3 server.py
 Then open http://localhost:8080. Any static file server works, but opening `index.html` straight from disk does not, because browsers block modules there.
 
 ## Screenshots
+
+![Three rockets bursting over the skyline and the lake](docs/screenshots/hero.png)
 
 | ![Editor with the overlay on, showing chambers, nozzle and balance points](docs/screenshots/editor.png)<br>The overlay shows chambers, nozzle and balance | ![The Designs panel with ready-made fireworks](docs/screenshots/designs.png)<br>Ready-made designs to take apart |
 |:---:|:---:|
