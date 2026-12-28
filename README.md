@@ -1,5 +1,7 @@
 # Firework Engineer
 
+![Three rockets bursting over the skyline and the lake](docs/screenshots/hero.png)
+
 Draw a firework in cross-section, light the fuse and see what it does. Nothing flies unless your design makes thrust, and nothing opens at the right moment unless your fuse says so. Working out why is the game.
 
 It runs in the browser with plain JavaScript modules and WebGL2. There is nothing to install or build.
@@ -11,6 +13,15 @@ python3 server.py
 ```
 
 Then open http://localhost:8080. Any static file server works, but opening `index.html` straight from disk does not, because browsers block modules there.
+
+## Screenshots
+
+| ![Editor with the overlay on, showing chambers, nozzle and balance points](docs/screenshots/editor.png)<br>The overlay shows chambers, nozzle and balance | ![The Designs panel with ready-made fireworks](docs/screenshots/designs.png)<br>Ready-made designs to take apart |
+|:---:|:---:|
+| ![A rocket leaving the pad](docs/screenshots/liftoff.png)<br>Liftoff | ![A burst in the shape of a red and gold star](docs/screenshots/star-burst.png)<br>Star Burst: stars open in the shape you painted |
+| ![Purple, blue and silver rings](docs/screenshots/peony.png)<br>Peony | ![Golden trails drooping from a wide burst](docs/screenshots/willow.png)<br>Willow |
+| ![Small shells popping inside a larger gold burst](docs/screenshots/pod-shell.png)<br>Pod Shell | ![A gold ring with three triangular pods going off](docs/screenshots/triforce.png)<br>The Triforce |
+| ![Stars pouring upward from a tube beside the lake](docs/screenshots/fountain.png)<br>Fountain | ![A climbing rocket leaving a tail of golden stars](docs/screenshots/comet.png)<br>Comet |
 
 ## How to play
 
@@ -83,6 +94,7 @@ js/render/           WebGL2 renderer and shaders
 js/ui/               Editor, panels, overlay, flight display, report
 js/tests/            Test files, run by js/tests.js
 tools/build_font.py  Builds the pixel font in assets/
+docs/screenshots/    Pictures of the game
 server.py            Development server
 ```
 
