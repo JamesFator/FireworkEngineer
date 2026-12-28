@@ -9,4 +9,4 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
 
 if __name__ == '__main__':
     print('Starting server on http://localhost:8080 (no-cache)')
-    http.server.HTTPServer(('', 8080), NoCacheHandler).serve_forever()
+    http.server.HTTPServer(('127.0.0.1', 8080), NoCacheHandler).serve_forever()
