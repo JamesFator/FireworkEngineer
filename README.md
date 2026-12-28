@@ -1,137 +1,99 @@
 # Firework Engineer
 
-A browser-based falling-sand-style game where you design firework cross-sections and simulate their launch and explosion. Paint materials onto a grid to build a firework shell, then hit Launch to watch the physics engine simulate ignition, thrust, flight, and burst.
+Draw a firework in cross-section, light the fuse and see what it does. Nothing flies unless your design makes thrust, and nothing opens at the right moment unless your fuse says so. Working out why is the game.
 
-## How to Run
+It runs in the browser with plain JavaScript modules and WebGL2. There is nothing to install or build.
 
-**No build step required** — just a local HTTP server for ES modules.
+## Run it
 
 ```bash
-# Start the dev server (Python 3)
 python3 server.py
 ```
 
-Then open **http://localhost:8080** in your browser.
+Then open http://localhost:8080. Any static file server works, but opening `index.html` straight from disk does not, because browsers block modules there.
 
-To run the test suite, open **http://localhost:8080/tests.html** and check the browser console.
+## How to play
 
-## How to Play
+1. **Draw.** Pick a part on the left and paint it on the bench. Or open **Designs**, load a ready-made firework and take it apart.
+2. **Check.** The Blueprint panel shows weight, thrust, balance and each chamber. Press `O` to see chambers, nozzles and balance points on the drawing.
+3. **Launch.** The lowest fuse tip is lit. From then on it is up to physics.
+4. **Read the report,** change one thing, and go again. The ladder on the left marks how high the last flight went.
 
-### Design Phase
+| Keys on the bench | |
+|---|---|
+| `B` `I` `E` `C` `S` `F` | Brush, line, eraser, circle, square, fill |
+| `1` to `9` | First nine parts |
+| `[` `]` | Brush size or wall thickness |
+| `M` | Mirror, for a straight flyer |
+| `O` | Overlay |
+| `+` `-` `0` | Zoom in, zoom out, fit (middle-drag or Alt-drag pans) |
+| Right-click or Shift | Erase with any tool |
+| `Ctrl+Z` `Ctrl+Y` `Ctrl+S` | Undo, redo, save to a file |
+| `Space` | Launch |
 
-Paint materials onto the 250x250 grid to build a firework shell:
+| Keys in flight | |
+|---|---|
+| `P` `,` `.` | Pause, slower, faster |
+| `L` | Launch again |
+| `R` | Back to the bench |
 
-| Material | Purpose |
-|----------|---------|
-| **Cardboard** | Structural shell walls. Forms rigid bodies that move as a unit. |
-| **Black Powder** | Propellant. Burns fast, produces gas that builds pressure. |
-| **Fuse** | Timing control. Burns slowly cell-by-cell to delay ignition. |
-| **Fire** | Ignition source. Instantly hot — lights adjacent fuse/powder. |
-| **Red/Green/Blue/Gold Sparkle** | Payload. Converts to glowing free particles when the shell bursts. |
-| **Eraser** | Removes cells. |
+The bench is saved in your browser as you draw.
 
-Use the brush size buttons (1, 3, 5, 9) to paint faster. Right-click or Shift+click to erase.
+## Parts
 
-### Drawing Tools
+| Part | What it is for |
+|---|---|
+| Cardboard | Light casing and fins |
+| Clay | Heavy, strong, fireproof: nozzles, plugs, nose weight |
+| Filler | Light packing that keeps a star pattern in place |
+| Black Powder | Fast charge: a hard kick, a quick burst |
+| Rocket Candy | Slow fuel: a long, steady push |
+| Flash Powder | Nearly instant: hard, wide breaks |
+| Fuse, Delay Fuse | Carry fire, quickly or slowly |
+| Igniter | Already burning at launch |
+| Stars | Six colours, plus crackle, willow and strobe |
 
-| Tool | How to Use |
-|------|-----------|
-| **Brush** | Freehand painting. Click and drag to draw. |
-| **Circle** | Click and drag from one corner to the opposite corner. A circle is inscribed in the bounding box. |
-| **Square** | Click and drag from one corner to the opposite corner. Draws a rectangle border. |
-| **Fill** | Click inside an enclosed area to flood-fill it with the selected material. Won't fill areas that aren't fully enclosed. |
+## Hints
 
-The brush size controls wall thickness for Circle and Square tools. It's disabled for the Fill tool. Press **Esc** to cancel an in-progress shape.
+- Gas pushes towards the way out. Leave one way out and you have a motor. Leave none and you have a bomb.
+- A hollow core burns on more surface at once than a solid pack.
+- A narrow throat builds pressure. Pressure is thrust, until the walls give up.
+- A wide tube needs thicker walls than a narrow one.
+- Weight near the nose and fins near the tail keep it pointing the right way.
+- Stars open in the shape you painted them.
+- Put a wall between motor and shell, and take a fuse through it. The fuse is your clock.
+- Heavy things climb slowly and stop early. A different payload needs a different fuse.
+- Small shells with fuses of their own can ride inside a bigger one.
 
-**Undo/Redo** — Click the toolbar buttons or use **Ctrl+Z** / **Ctrl+Shift+Z** (up to 10 steps).
-
-### Pre-built Designs
-
-Click **Pre-builts** for ready-made fireworks:
-
-- **Simple Rocket** — Basic tube with powder and a fuse.
-- **Star Burst** — Two-phase firework: a powder-filled tube launches the shell upward, then a burst charge in the bulb detonates the sparkles at peak altitude.
-- **Bomb** — A sealed thin-walled box of powder. Demonstrates what happens when you don't build thick enough walls — it ruptures on the pad instead of flying.
-- **Test Rocket** — Minimal design used by the test suite.
-
-### Launch Phase
-
-Click **Launch!** to simulate. The game:
-
-1. Runs a fast headless pre-simulation (~4s) to predict the trajectory height
-2. Places your shell in a launch tube sized to fit the full flight
-3. Sets a fixed camera showing ground to peak altitude
-4. Auto-ignites the lowest fuse cell and runs the physics simulation
-5. Fuse burns, powder ignites, gas builds pressure, the shell lifts off
-6. If pressure exceeds shell strength or sparkles chain-react, the shell detonates — cardboard becomes burning debris and sparkles fly outward radially
-
-**Tip:** Thin-walled shells will rupture from pressure before generating enough thrust to fly. Build thicker walls (2-3 cells) for the tube portion, or your rocket becomes a bomb!
-
-Click **Reset** to return to the design grid.
-
-## Architecture
-
-Pure JavaScript ES modules, no dependencies, no build step. HTML5 Canvas rendering.
+## Code
 
 ```
-FireworkEngineer/
-├── index.html          # Entry point
-├── tests.html          # Test suite runner
-├── server.py           # Dev server with no-cache headers
-├── css/
-│   └── style.css       # Toolbar and canvas styling
-└── js/
-    ├── main.js         # Game loop, Design/Launch state machine
-    ├── constants.js    # Grid sizes, material IDs, physics tuning knobs
-    ├── materials.js    # Material property table (density, ignition, color)
-    ├── grid.js         # Grid class — parallel typed arrays for performance
-    ├── simulation.js   # Core tick: fire spread, combustion, gravity, gas
-    ├── rigidBody.js    # Connected-component detection, group movement
-    ├── pressure.js     # Enclosed-region detection, pressure/thrust, rupture
-    ├── particles.js    # Free-flying sparkle particle system
-    ├── renderer.js     # Canvas rendering — ImageData for grid, additive blend for particles
-    ├── camera.js       # Viewport management and firework tracking
-    ├── ui.js           # Toolbar, drawing tools, undo/redo, cursor overlays
-    ├── tools.js        # Shape computation (circle/square) and flood fill
-    ├── prebuilts.js    # Pre-made firework designs
-    └── tests.js        # Automated test suite (112 tests)
+index.html, css/     Page and styles
+js/main.js           Game loop, phases, keyboard
+js/constants.js      Units, material ids, particle kinds
+js/materials.js      Every part and its numbers
+js/prebuilts.js      The ready-made designs
+js/grid.js           The drawing
+js/tools.js          Brush, shapes, fill, mirror
+js/designIO.js       Save files and autosave
+js/particles.js      Stars, trails, smoke, debris
+js/camera.js         Editor view and flight camera
+js/physics/          World, bodies, burning, bursts, design analysis, tuning
+js/render/           WebGL2 renderer and shaders
+js/ui/               Editor, panels, overlay, flight display, report
+js/tests/            Test files, run by js/tests.js
+tools/build_font.py  Builds the pixel font in assets/
+server.py            Development server
 ```
 
-### Key Systems
+## Tests
 
-**Two-Grid System** — Design happens on a 250x250 grid. On launch, a pre-simulation determines trajectory height, then the shell is copied into a right-sized launch world with a launch tube and ground.
+```bash
+node js/tests.js
+```
 
-**Rigid Bodies** — Connected cardboard cells are detected via flood-fill each tick and move as a unit (translation only). Interior contents (powder, sparkles, gas) move with the shell.
+That needs Node 22.7 or later. Or open http://localhost:8080/tests.html, which shows the result on the page.
 
-**Pressure** — Gas produced by burning powder fills enclosed regions. Pressure = gas density. Force is applied to enclosing walls. An open-bottom nozzle provides thrust (gas vents downward, shell pushes upward). Enclosed regions are split into independent sub-chambers so a tube and bulb get separate pressure. Overpressure triggers detonation.
+## Licence
 
-**Detonation** — When sparkles ignite inside a shell or pressure exceeds the shell's strength, the entire shell detonates: all cardboard becomes burning debris particles and all enclosed sparkles eject radially. Both debris and sparkles inherit the shell's momentum. This is a single coordinated event, not a gradual breakage.
-
-**Free Particles** — Sparkles and cardboard debris become floating-point particles with continuous gravity, drag, and additive-blend glow rendering. Sparkles last ~120 ticks; debris burns up in ~20 ticks.
-
-### Two-Phase Firework Design (Star Burst)
-
-The Star Burst demonstrates a realistic two-phase firework:
-
-1. **Launch phase** — External fuse burns through the ground (unsealing the nozzle), tube powder ignites, gas pressure builds, and thrust lifts the shell skyward.
-2. **Burst phase** — A cardboard barrier separates the tube from the bulb. Heat from the tube fuse slowly burns through the barrier, igniting the bulb fuse, which reaches the burst charge. The burst charge detonates the sparkles outward. Timing is tuned so the burst fires near peak altitude.
-
-A rupture flag prevents the burst charge's gas from creating unwanted secondary thrust in shell fragments.
-
-## Physics Tuning
-
-Key constants in `js/constants.js`:
-
-| Constant | Purpose |
-|----------|---------|
-| `RIGID_BODY_GRAVITY` | Gravity on rigid body shells |
-| `PARTICLE_GRAVITY` | Gravity on free sparkle particles |
-| `PRESSURE_FORCE_MULT` | Scales gas pressure into force on walls/nozzle |
-| `FUSE_PROPAGATION_DELAY` | Ticks per fuse cell — controls burn speed |
-| `CARDBOARD_STRENGTH` | Pressure threshold for shell rupture |
-| `SPARKLE_EJECT_SPEED` | Outward velocity when sparkles burst |
-| `SPARKLE_LIFETIME` | Ticks before free particles fade |
-
-## License
-
-MIT
+See [LICENSE](LICENSE).

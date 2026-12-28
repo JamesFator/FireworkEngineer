@@ -1,4 +1,4 @@
-import { MAT, BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT } from './constants.js';
+import { MAT, MAT_COUNT, BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT } from './constants.js';
 
 export const DESIGN_FORMAT_VERSION = 1;
 export const DESIGN_FILE_EXTENSION = '.firework.json';
@@ -46,6 +46,12 @@ export function parseDesign(raw) {
     return { width, height, materials: data.materials, version, meta: data };
 }
 
+/** Ids from the old engine (gas, launcher), internal ones and unknown ones load as empty. */
+export function sanitizeMaterial(id) {
+    if (id >= MAT_COUNT || id === MAT.GAS || id === MAT.LAUNCHER || id === MAT.ASH) return MAT.EMPTY;
+    return id;
+}
+
 /**
  * Apply a parsed design onto a grid. If dimensions differ from the build grid,
  * clear and paste centered (clipped) so older/smaller designs still load.
@@ -55,7 +61,7 @@ export function applyDesign(grid, design) {
     grid.clear();
 
     if (width === grid.width && height === grid.height) {
-        grid.materialId.set(Uint8Array.from(materials));
+        for (let i = 0; i < materials.length; i++) grid.materialId[i] = sanitizeMaterial(materials[i]);
         return;
     }
 
@@ -66,7 +72,7 @@ export function applyDesign(grid, design) {
             const tx = ox + x;
             const ty = oy + y;
             if (!grid.inBounds(tx, ty)) continue;
-            const m = materials[y * width + x];
+            const m = sanitizeMaterial(materials[y * width + x]);
             if (m !== MAT.EMPTY) grid.setMaterial(tx, ty, m);
         }
     }
@@ -121,14 +127,12 @@ export function pickDesignFile() {
             }
             file.text().then(resolve, reject);
         });
-        // Cancel is not reliably detectable; leave input briefly then remove
+        input.addEventListener('cancel', () => {
+            cleanup();
+            reject(new Error('No file selected'));
+        });
         document.body.appendChild(input);
         input.click();
-        setTimeout(() => {
-            if (document.body.contains(input) && !input.files?.length) {
-                // still open or cancelled — keep until change or later GC
-            }
-        }, 0);
     });
 }
 
@@ -171,4 +175,3 @@ export function clearAutosavedDesign() {
         localStorage.removeItem(AUTOSAVE_KEY);
     } catch (_) { /* ignore */ }
 }
-

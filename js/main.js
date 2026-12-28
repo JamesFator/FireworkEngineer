@@ -1,502 +1,261 @@
-import { BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT, LAUNCH_GRID_WIDTH, LAUNCH_GRID_HEIGHT, PRESIM_GRID_HEIGHT, PHASE_DESIGN, PHASE_LAUNCH, MAT, RIGID_BODY_GRAVITY, MAX_EJECT_IMPULSE, PARTICLE_GRAVITY, EXPERIMENTAL_SKIP_PRESIM_ZOOM } from './constants.js';
+import { BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT, PHASE_DESIGN, PHASE_LAUNCH, TICKS_PER_SECOND } from './constants.js';
 import { Grid } from './grid.js';
-import { Renderer } from './renderer.js';
 import { Camera } from './camera.js';
-import { ParticleSystem } from './particles.js';
-import { Simulation } from './simulation.js';
-import { UI } from './ui.js';
-import { loadStarBurst } from './prebuilts.js';
+import { Renderer } from './render/renderer.js';
+import { World } from './physics/world.js';
+import { analyzeDesign } from './physics/analysis.js';
+import { PREBUILTS } from './prebuilts.js';
+import { Overlay } from './ui/overlay.js';
+import { Editor } from './ui/editor.js';
+import { EditorUI, TOOL_KEYS, HOTKEY_MATERIALS } from './ui/panels.js';
+import { FlightHUD, WARPS } from './ui/hud.js';
+import { Tooltip } from './ui/dom.js';
+import { CROSSHAIR } from './ui/icons.js';
+
+const TICK_MS = 1000 / TICKS_PER_SECOND;
+const MAX_TICKS_PER_FRAME = 8;
+const REPORT_DELAY = 2.5 * TICKS_PER_SECOND;   // ticks after the last burst
+const EMPTY_VIEW = { minX: 85, maxX: 164, minY: 90, maxY: 169 };   // a roomy patch in the middle of the bench
+const PREFS_KEY = 'FireworkEngineer.prefs.v1';
+const LAST_FLIGHT_KEY = 'FireworkEngineer.lastFlight.v1';
 
 class Game {
     constructor() {
         this.canvas = document.getElementById('gameCanvas');
+        this.root = document.getElementById('ui');
         this.phase = PHASE_DESIGN;
-
-        // Grids
         this.buildGrid = new Grid(BUILD_GRID_WIDTH, BUILD_GRID_HEIGHT);
-        this.launchGrid = null; // Created on launch
-
-        // Systems
+        this.world = null;
+        this.warp = 1;
+        this.accum = 0;
+        this.flight = null;
         this.renderer = new Renderer(this.canvas);
         this.camera = new Camera();
-        this.particles = new ParticleSystem();
-        this.simulation = null; // Created on launch
+        this.overlay = new Overlay(document.getElementById('overlay'), this.camera);
+        this.reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
-        // Flight stats for live HUD (juice must not rewrite the sim clock)
-        this.flight = this._emptyFlight();
-
-        // UI (must be created after canvas is set)
-        this.ui = new UI(this);
-
-        // Restore autosaved design if any; else first-run Star Burst so the canvas isn't blank
-        if (!this.ui.tryRestoreAutosave()) {
-            if (this._buildIsEmpty()) {
-                loadStarBurst(this.buildGrid);
-            }
+        const prefs = readJSON(PREFS_KEY) || {};
+        this.lastFlight = readJSON(LAST_FLIGHT_KEY);
+        this.editor = new Editor(this, analyzeDesign);
+        this.editor.showOverlay = !!prefs.overlay;
+        if (!this.editor.restoreAutosave()) {
+            const first = PREBUILTS.find(p => p.name === 'Star Burst') || PREBUILTS[0];
+            first.fn(this.buildGrid);
+            this.editor.name = first.name;
         }
+        this.ui = new EditorUI(this, this.root);
+        this.ui.setWind(prefs.wind || 'calm');
+        this.hud = new FlightHUD(this, this.root);
+        this.tooltip = new Tooltip(this.root);
+        this.canvas.style.setProperty('--cross', CROSSHAIR);
 
-        // Sizing
-        this.resizeCanvas();
-        window.addEventListener('resize', () => this.resizeCanvas());
+        this.resize();
+        addEventListener('resize', () => this.resize());
+        addEventListener('keydown', e => this.key(e));
+        // Mouse clicks should not leave a button focused, or Space would press it again.
+        this.root.addEventListener('click', e => { if (e.detail) e.target.closest('button')?.blur(); });
+        this.fitView();
+        this.editor.runAnalysis();
+        document.fonts?.load('16px "FE Pixel"').then(() => { this.overlay.dirty = true; this.hud.ladderKey = ''; });
 
-        // Start loop + FPS metering (smoothed)
         this.lastTime = performance.now();
-        this._fps = 60;
-        this._fpsFrames = 0;
-        this._fpsWindowStart = this.lastTime;
-        requestAnimationFrame((t) => this.loop(t));
+        this.frame = this.frame.bind(this);
+        requestAnimationFrame(this.frame);
     }
 
-    _emptyFlight() {
-        return {
-            peakHeight: 0,
-            peakParticles: 0,
-            currentHeight: 0,
-            currentSparkles: 0,
-            currentDebris: 0,
-            velocity: 0,
-            ruptured: false,
-            ruptureHeight: 0,
-            launchTick: 0,
-            fps: 0,
-        };
+    resize() {
+        const w = innerWidth, h = innerHeight, dpr = Math.max(1, devicePixelRatio || 1);
+        this.camera.setCanvas(w, h);
+        this.renderer.resize(w, h, dpr);
+        this.overlay.resize(w, h, dpr);
+        this.hud?.resize(w, h, dpr);
     }
 
-    _buildIsEmpty() {
-        const g = this.buildGrid;
-        for (let i = 0; i < g.size; i++) {
-            if (g.materialId[i] !== 0) return false;
+    fitView() {
+        this.camera.frameDesign(this.buildGrid.bounds() ?? EMPTY_VIEW);
+        // Leave room for the top bar and the launch button.
+        this.camera.zoomAt(innerWidth / 2, innerHeight / 2 - 20, 0.86);
+    }
+
+    zoom(f) { this.camera.zoomAt(innerWidth / 2, innerHeight / 2, f); }
+
+    savePrefs() {
+        writeJSON(PREFS_KEY, { wind: this.ui.wind?.id, overlay: this.editor.showOverlay });
+    }
+
+    // --- phases ------------------------------------------------------------------
+    /** opts.seed and opts.wind pin a flight down for tests. */
+    startLaunch(opts = {}) {
+        if (this.phase !== PHASE_DESIGN) return false;
+        this.editor.cancel();
+        const wind = opts.wind ?? this.ui.wind.value * (Math.random() < 0.5 ? -1 : 1);
+        const seed = opts.seed ?? 1 + Math.floor(Math.random() * 0x7ffffffe);
+        const world = World.fromDesign(this.buildGrid, { seed, wind });
+        if (!world) {
+            this.ui.toast('Nothing on the bench yet. Draw something first.');
+            return false;
         }
+        this.editor.flushAutosave();
+        this.world = world;
+        this.phase = PHASE_LAUNCH;
+        this.accum = 0;
+        this.flight = { lastBurst: null, crashed: false, reported: false };
+        this.ui.toggleDesigns(false);
+        this.setWarp(1);
+        this.camera.startFlight(world);
+        this.overlay.clear();
+        this.setInert(true);
+        this.hud.show(this.lastFlight, wind);
+        this.lastTime = performance.now();
         return true;
     }
 
-    resizeCanvas() {
-        const toolbarH = document.getElementById('toolbar').offsetHeight;
-        const statsEl = document.getElementById('flight-stats');
-        const statsH = (statsEl && statsEl.classList.contains('visible')) ? statsEl.offsetHeight : 0;
-        this.canvas.width = window.innerWidth;
-        this.canvas.height = window.innerHeight - toolbarH - statsH;
-        if (this.camera && this.phase === PHASE_DESIGN) {
-            this.camera.setDesignView(this.canvas.width, this.canvas.height);
+    resetToDesign() {
+        if (this.phase !== PHASE_LAUNCH) return;
+        const peak = this.world.stats.peakAltitude;
+        if (this.world.stats.liftoffTick != null) {
+            this.lastFlight = { peak };
+            writeJSON(LAST_FLIGHT_KEY, this.lastFlight);
         }
+        this.phase = PHASE_DESIGN;
+        this.world = null;
+        this.hud.hide();
+        this.setInert(false);
+        this.fitView();
+        this.overlay.dirty = true;
     }
 
-    get activeGrid() {
-        return this.phase === PHASE_DESIGN ? this.buildGrid : this.launchGrid;
+    relaunch() {
+        this.resetToDesign();
+        this.startLaunch();
     }
 
-    clearGrid() {
+    setInert(flying) {
+        document.body.classList.toggle('flying', flying);
+        for (const d of this.root.querySelectorAll('.dock')) d.inert = flying;
+        this.tooltip.show(null);
+    }
+
+    setWarp(w) {
+        if (w === 0 && this.warp !== 0) this.warpBeforePause = this.warp;
+        this.warp = w;
+        this.hud.setWarp(w);
+    }
+
+    // --- loop --------------------------------------------------------------------
+    frame(now) {
+        requestAnimationFrame(this.frame);
+        const dt = Math.min(250, now - this.lastTime);
+        this.lastTime = now;
+        if (document.hidden) return;
+        this.countFps(now);
         if (this.phase === PHASE_DESIGN) {
-            this.buildGrid.clear();
+            this.renderer.renderDesign({ grid: this.buildGrid, camera: this.camera, time: now, gridVersion: this.editor.gridVersion });
+            this.overlay.draw(this.editor);
+        } else this.flightFrame(now, dt);
+    }
+
+    flightFrame(now, dt) {
+        const { world, flight } = this;
+        this.accum += dt * this.warp / TICK_MS;
+        const ticks = Math.min(MAX_TICKS_PER_FRAME, Math.floor(this.accum));
+        this.accum = Math.min(1, this.accum - ticks);   // drop time we cannot catch up on
+        for (let i = 0; i < ticks; i++) world.tick();
+        for (const ev of world.events) {
+            this.renderer.onEvent(ev);
+            // Falling scraps and spent pods are not news.
+            const dull = ev.scrap || (flight.lastBurst != null && (ev.type === 'apogee' || ev.type === 'crash'));
+            if (!dull) this.hud.event(ev);
+            if (ev.type === 'burst') {
+                if (!ev.staging) flight.lastBurst = world.time;
+                if (!this.reducedMotion.matches) this.camera.shake((ev.staging ? 0.1 : 0.25) + 0.6 * ev.strength);
+            } else if (ev.type === 'crash' && !dull) flight.crashed = true;
+        }
+        world.events.length = 0;
+
+        const alpha = this.warp === 0 ? 1 : Math.min(1, this.accum);
+
+        this.camera.updateFlight(world, dt / 1000, alpha);
+        this.renderer.renderFlight({ world, camera: this.camera, alpha, time: now, dtTicks: ticks });
+        this.hud.update(now, world);
+
+        if (world.done || (flight.lastBurst != null && world.time - flight.lastBurst > REPORT_DELAY)) {
+            if (!flight.reported || ticks) {
+                flight.reported = true;
+                this.hud.showReport(world.stats, { prev: this.lastFlight, crashed: flight.crashed });
+            }
         }
     }
 
-    togglePhase() {
-        if (this.phase === PHASE_DESIGN) {
-            // Defer so DOM can repaint; label reflects whether pre-sim runs
-            this.ui.launchBtn.textContent = EXPERIMENTAL_SKIP_PRESIM_ZOOM ? 'Launching…' : 'Simulating';
-            this.ui.launchBtn.classList.add('simulating');
-            setTimeout(() => this.startLaunch(), 20);
-        } else {
-            this.resetToDesign();
-        }
+    countFps(now) {
+        this.frames = (this.frames || 0) + 1;
+        if (now - (this.fpsStart || 0) < 500) return;
+        if (!this.hud.fps.hidden && this.fpsStart) this.hud.fps.textContent = `${Math.round(this.frames * 1000 / (now - this.fpsStart))} fps`;
+        this.fpsStart = now;
+        this.frames = 0;
     }
 
-    // Set up a launch grid of the given height with tube, ground, shell, and ignition.
-    // Returns { grid, groundY, shellDstX, shellDstY, shellW, shellH } or null if no content.
-    buildLaunchWorld(gridHeight) {
-        const grid = new Grid(LAUNCH_GRID_WIDTH, gridHeight);
-
-        // Find the bounding box of the design
-        let minX = BUILD_GRID_WIDTH, maxX = 0, minY = BUILD_GRID_HEIGHT, maxY = 0;
-        let hasContent = false;
-        for (let y = 0; y < BUILD_GRID_HEIGHT; y++) {
-            for (let x = 0; x < BUILD_GRID_WIDTH; x++) {
-                if (this.buildGrid.getMaterial(x, y) !== 0) {
-                    minX = Math.min(minX, x);
-                    maxX = Math.max(maxX, x);
-                    minY = Math.min(minY, y);
-                    maxY = Math.max(maxY, y);
-                    hasContent = true;
-                }
-            }
-        }
-
-        if (!hasContent) return null;
-
-        const shellW = maxX - minX + 1;
-        const shellH = maxY - minY + 1;
-
-        const tubeWallThickness = 3;
-        const tubePadding = 2;
-        const tubeInnerW = shellW + tubePadding * 2;
-        const tubeH = shellH + 10;
-        const tubeOuterW = tubeInnerW + tubeWallThickness * 2;
-
-        const tubeX = Math.floor((LAUNCH_GRID_WIDTH - tubeOuterW) / 2);
-        const tubeBottomY = gridHeight - 5;
-
-        // Draw tube (U-shape)
-        for (let y = tubeBottomY - tubeH; y <= tubeBottomY; y++) {
-            for (let x = tubeX; x < tubeX + tubeOuterW; x++) {
-                const isLeftWall = x >= tubeX && x < tubeX + tubeWallThickness;
-                const isRightWall = x >= tubeX + tubeOuterW - tubeWallThickness && x < tubeX + tubeOuterW;
-                const isBottom = y > tubeBottomY - tubeWallThickness;
-                if (isLeftWall || isRightWall || isBottom) {
-                    grid.setMaterial(x, y, MAT.LAUNCHER);
-                }
-            }
-        }
-
-        // Ground line
-        for (let x = 0; x < LAUNCH_GRID_WIDTH; x++) {
-            for (let dy = 0; dy < tubeWallThickness; dy++) {
-                grid.setMaterial(x, tubeBottomY - dy, MAT.LAUNCHER);
-            }
-        }
-
-        const shellDstX = tubeX + tubeWallThickness + tubePadding;
-        const groundTopY = tubeBottomY - tubeWallThickness + 1;
-
-        let cardboardBottomOffset = shellH - 1;
-        for (let dy = shellH - 1; dy >= 0; dy--) {
-            let found = false;
-            for (let dx = 0; dx < shellW; dx++) {
-                if (this.buildGrid.getMaterial(minX + dx, minY + dy) === MAT.CARDBOARD) {
-                    cardboardBottomOffset = dy;
-                    found = true;
-                    break;
-                }
-            }
-            if (found) break;
-        }
-
-        const shellDstY = groundTopY - 1 - cardboardBottomOffset;
-        grid.copyFrom(this.buildGrid, minX, minY, shellW, shellH, shellDstX, shellDstY, true);
-
-        // Auto-ignite the lowest fuse cell
-        let lowestFuseX = -1, lowestFuseY = -1;
-        for (let y = shellDstY + shellH - 1; y >= shellDstY; y--) {
-            for (let x = shellDstX; x < shellDstX + shellW; x++) {
-                if (grid.getMaterial(x, y) === MAT.FUSE) {
-                    if (lowestFuseY === -1 || y > lowestFuseY) {
-                        lowestFuseX = x;
-                        lowestFuseY = y;
-                    }
-                }
-            }
-            if (lowestFuseY !== -1) break;
-        }
-        if (lowestFuseX >= 0) {
-            grid.temperature[grid.index(lowestFuseX, lowestFuseY)] = 10.0;
-        }
-
-        // Also ignite any Fire cells
-        for (let y = shellDstY; y < shellDstY + shellH; y++) {
-            for (let x = shellDstX; x < shellDstX + shellW; x++) {
-                if (grid.getMaterial(x, y) === MAT.FIRE) {
-                    grid.temperature[grid.index(x, y)] = 10.0;
-                }
-            }
-        }
-
-        return { grid, groundY: groundTopY, shellDstX, shellDstY, shellW, shellH };
-    }
-
-    // Run a fast headless pre-simulation on a shorter grid to find the peak height.
-    // If the burst happens within the grid, we get exact data. Otherwise, extrapolate
-    // from the maximum velocity the shell achieves.
-    preSimulate() {
-        const result = this.buildLaunchWorld(PRESIM_GRID_HEIGHT);
-        if (!result) return null;
-
-        const { grid, groundY } = result;
-        const particles = new ParticleSystem();
-        particles.groundY = groundY;
-        const sim = new Simulation(grid, particles);
-
-        let highestY = groundY;
-        let highestGroupY = groundY;
-        let peakVel = 0;
-        let burstTick = -1;
-
-        for (let i = 0; i < 1500; i++) {
-            sim.tick();
-
-            for (const group of sim.rigidBodies.groups) {
-                const upSpeed = -(group.velY || 0);
-                if (upSpeed > peakVel) peakVel = upSpeed;
-                for (const cell of group.cells) {
-                    if (cell.y < highestGroupY) highestGroupY = cell.y;
-                    if (cell.y < highestY) highestY = cell.y;
-                }
-            }
-
-            for (let j = 0; j < particles.count; j++) {
-                if (particles.y[j] < highestY) highestY = Math.floor(particles.y[j]);
-            }
-
-            if (burstTick === -1 && (sim.hasRuptured || particles.count > 0)) {
-                burstTick = i;
-            }
-
-            // After burst, run 120 more ticks for particles to reach peak, then stop
-            if (burstTick !== -1 && i - burstTick > 120) break;
-
-            // If shell exited the grid top, stop (we have peak velocity to extrapolate)
-            if (highestGroupY < 10 && burstTick === -1) break;
-        }
-
-        let heightAboveGround;
-        const trackedHeight = groundY - highestY;
-        const particleSpread = MAX_EJECT_IMPULSE * MAX_EJECT_IMPULSE / (2 * PARTICLE_GRAVITY);
-        const exitedTop = highestGroupY < 10 && burstTick === -1;
-
-        if (burstTick !== -1) {
-            // Burst observed — use actual tracked peak (includes particle positions)
-            heightAboveGround = trackedHeight;
-        } else if (exitedTop && peakVel > 0.5) {
-            // Shell left the pre-sim grid still intact — extrapolate coast height only
-            // (do NOT add burst particle spread; there was no burst)
-            heightAboveGround = peakVel * peakVel / (2 * RIGID_BODY_GRAVITY);
-        } else if (trackedHeight > 20 || peakVel > 0.5) {
-            // Peaked inside the grid without bursting (e.g. Test Rocket)
-            heightAboveGround = Math.max(trackedHeight, peakVel * peakVel / (2 * RIGID_BODY_GRAVITY));
-        } else {
-            return null;
-        }
-
-        // Modest padding above observed/extrapolated peak — not a huge hardcoded world
-        const pad = Math.max(40, Math.floor(heightAboveGround * 0.12));
-        heightAboveGround = heightAboveGround + pad;
-        // Floor only for tiny hops so the view isn't unusably tight
-        heightAboveGround = Math.max(heightAboveGround, 120);
-
-        return { totalHeight: heightAboveGround, burst: burstTick !== -1, particleSpread };
-    }
-
-    startLaunch() {
-        // EXPERIMENTAL_SKIP_PRESIM_ZOOM: skip headless pre-sim, launch immediately with
-        // a close climb-zoom camera. Flip the flag in constants.js to restore classic path.
-        let presim = null;
-        let launchHeight;
-        if (EXPERIMENTAL_SKIP_PRESIM_ZOOM) {
-            // Tall world so high rockets aren't clipped; active-region scan keeps it cheap
-            launchHeight = LAUNCH_GRID_HEIGHT;
-        } else {
-            // Classic: pre-simulate to determine camera framing and optimal grid height
-            presim = this.preSimulate();
-            launchHeight = presim
-                ? Math.min(LAUNCH_GRID_HEIGHT, Math.ceil(presim.totalHeight * 1.3) + 200)
-                : LAUNCH_GRID_HEIGHT;
-        }
-
-        const result = this.buildLaunchWorld(launchHeight);
-        if (!result) {
-            this.ui.updatePhaseUI(PHASE_DESIGN);
+    // --- keyboard ------------------------------------------------------------------
+    key(e) {
+        const tag = e.target.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        const k = e.key.toLowerCase(), ed = this.editor, design = this.phase === PHASE_DESIGN;
+        // Let a keyboard-focused control answer to Space and Enter itself.
+        if ((k === ' ' || k === 'enter') && tag === 'BUTTON' && e.target.matches(':focus-visible')) return;
+        if (k === 'f3') { e.preventDefault(); this.hud.fps.hidden = !this.hud.fps.hidden; return; }
+        if (e.ctrlKey || e.metaKey) {
+            if (!design) return;
+            const act = { z: () => (e.shiftKey ? ed.redo() : ed.undo()), y: () => ed.redo(), s: () => ed.save() }[k];
+            if (act) { e.preventDefault(); act(); }
             return;
         }
-
-        this.launchGrid = result.grid;
-        this.groundY = result.groundY;
-
-        // Switch phase
-        this.phase = PHASE_LAUNCH;
-        this.particles.clear();
-        this.particles.groundY = this.groundY;
-        this.simulation = new Simulation(this.launchGrid, this.particles);
-        this.flight = this._emptyFlight();
-        this.ui.hideHud();
-
-        if (EXPERIMENTAL_SKIP_PRESIM_ZOOM) {
-            this.camera.setClimbZoomLaunchView(this.groundY, this.canvas.width, this.canvas.height);
-        } else if (presim && presim.totalHeight > 100) {
-            // Classic: fixed view spanning ground → predicted peak
-            const realGroundY = this.groundY;
-            const peakY = realGroundY - presim.totalHeight;
-            this.camera.setFixedLaunchView(realGroundY, peakY, this.canvas.width, this.canvas.height);
-        } else {
-            this.camera.setLaunchView(this.groundY);
-        }
-
-        this.ui.updatePhaseUI(this.phase);
-        this.ui.showHud();
-        this.ui.updateHud(this.flight);
+        if (e.altKey) return;
+        const act = design ? this.designKey(k, e) : this.flightKey(k);
+        if (act) { e.preventDefault(); if (!e.repeat || k === '[' || k === ']' || k === '+' || k === '=' || k === '-') act(); }
     }
 
-    resetToDesign() {
-        this.phase = PHASE_DESIGN;
-        this.launchGrid = null;
-        this.simulation = null;
-        this.particles.clear();
-        this.flight = this._emptyFlight();
-        this.ui.hideHud();
-        this.camera.setDesignView(this.canvas.width, this.canvas.height);
-        this.ui.updatePhaseUI(this.phase);
+    designKey(k, e) {
+        const ed = this.editor;
+        if (TOOL_KEYS[k]) return () => ed.setTool(TOOL_KEYS[k]);
+        if (/^Digit[1-9]$/.test(e.code) && !e.shiftKey) {
+            const m = HOTKEY_MATERIALS[e.code[5] - 1];
+            return m && (() => ed.setMaterial(m.id));
+        }
+        return {
+            ' ': () => this.startLaunch(), l: () => this.startLaunch(),
+            m: () => ed.toggleMirror(),
+            o: () => { ed.toggleOverlay(); this.savePrefs(); },
+            '[': () => ed.stepSize(-1), ']': () => ed.stepSize(1),
+            '+': () => this.zoom(1.25), '=': () => this.zoom(1.25), '-': () => this.zoom(0.8), 0: () => this.fitView(),
+            escape: () => { if (this.ui.designsOpen) this.ui.toggleDesigns(false); else ed.cancel(); },
+        }[k];
     }
 
-    // Launch again from design without clearing the build
-    relaunch() {
-        if (this.phase === PHASE_LAUNCH) {
-            this.resetToDesign();
-        }
-        // Small defer so UI settles, then launch
-        this.ui.launchBtn.textContent = EXPERIMENTAL_SKIP_PRESIM_ZOOM ? 'Launching…' : 'Simulating';
-        this.ui.launchBtn.classList.add('simulating');
-        setTimeout(() => this.startLaunch(), 20);
-    }
-
-    _onBurst() {
-        const f = this.flight;
-        f.ruptured = true;
-        // Height at rupture
-        let highest = this.groundY;
-        if (this.simulation) {
-            for (const group of this.simulation.rigidBodies.groups) {
-                for (const cell of group.cells) {
-                    if (cell.y < highest) highest = cell.y;
-                }
-            }
-        }
-        for (let j = 0; j < this.particles.count; j++) {
-            if (this.particles.y[j] < highest) highest = Math.floor(this.particles.y[j]);
-        }
-        f.ruptureHeight = Math.max(0, this.groundY - highest);
-
-        // Juice: flash + shake (no audio, no sim under-tick / slow-mo)
-        this.renderer.setFlash(0.85, 255, 230, 180);
-        this.camera.addShake(18);
-    }
-
-    _updateFlightStats() {
-        const f = this.flight;
-        f.launchTick++;
-
-        let highest = this.groundY;
-        let maxUp = 0;
-        const groups = this.simulation.rigidBodies.groups;
-        for (const group of groups) {
-            const up = -(group.velY || 0);
-            if (up > maxUp) maxUp = up;
-            for (const cell of group.cells) {
-                if (cell.y < highest) highest = cell.y;
-            }
-        }
-
-        let sparkles = 0;
-        let debris = 0;
-        for (let j = 0; j < this.particles.count; j++) {
-            if (this.particles.y[j] < highest) highest = Math.floor(this.particles.y[j]);
-            if (this.particles.kind[j] === 1) debris++;
-            else sparkles++;
-        }
-
-        const height = Math.max(0, this.groundY - highest);
-        f.currentHeight = height;
-        f.currentSparkles = sparkles;
-        f.currentDebris = debris;
-        f.velocity = maxUp;
-        if (height > f.peakHeight) f.peakHeight = height;
-        if (sparkles > f.peakParticles) f.peakParticles = sparkles;
-        f.fps = this._fps || 0;
-
-        this.ui.updateHud(f);
-    }
-
-    loop(time) {
-        // Measured display FPS (animation frames / wall time)
-        this._fpsFrames++;
-        const fpsElapsed = time - this._fpsWindowStart;
-        if (fpsElapsed >= 400) {
-            this._fps = (this._fpsFrames * 1000) / fpsElapsed;
-            this._fpsFrames = 0;
-            this._fpsWindowStart = time;
-            if (this.phase === PHASE_LAUNCH) this.flight.fps = this._fps;
-        }
-        this.lastTime = time;
-
-        try {
-            // Physics only in launch phase — steady 1 tick per animation frame
-            if (this.phase === PHASE_LAUNCH && this.simulation) {
-                this.simulation.tick();
-
-                if (this.simulation.burstJustHappened) {
-                    this._onBurst();
-                }
-                this._updateFlightStats();
-
-                // Camera: climb-zoom (experimental) or track highest body (unless fixed)
-                if (this.camera.climbZoom) {
-                    let highestY = this.groundY;
-                    let lowestY = -Infinity;
-                    for (const group of this.simulation.rigidBodies.groups) {
-                        for (const cell of group.cells) {
-                            if (cell.y < highestY) highestY = cell.y;
-                            if (cell.y > lowestY) lowestY = cell.y;
-                        }
-                    }
-                    for (let j = 0; j < this.particles.count; j++) {
-                        if (this.particles.y[j] < highestY) highestY = this.particles.y[j];
-                    }
-                    if (highestY < this.groundY) {
-                        const lo = Number.isFinite(lowestY) ? lowestY : null;
-                        this.camera.updateClimbZoom(highestY, this.canvas.width, this.canvas.height, lo);
-                    }
-                } else if (!this.camera.fixed) {
-                    const groups = this.simulation.rigidBodies.groups;
-                    let highestY = this.groundY;
-                    for (const group of groups) {
-                        for (const cell of group.cells) {
-                            if (cell.y < highestY) highestY = cell.y;
-                        }
-                    }
-                    if (highestY < this.groundY) {
-                        this.camera.trackY(highestY);
-                    }
-                }
-
-                this.camera.updateShake();
-            }
-
-            // Render
-            const viewport = this.camera.getViewport();
-            const grid = this.activeGrid;
-            // Ground level: in design mode at 88% of build grid, in launch at tube floor
-            const groundY = this.phase === PHASE_DESIGN
-                ? Math.floor(grid.height * 0.88)
-                : (this.groundY || grid.height);
-
-            this.renderer.renderGrid(grid, viewport, groundY, {
-                isLaunch: this.phase === PHASE_LAUNCH,
-                time,
-                shakeX: this.camera.shakeX,
-                shakeY: this.camera.shakeY,
-            });
-
-            // Particles (sparkles + debris) in launch mode
-            if (this.phase === PHASE_LAUNCH && this.particles.count > 0) {
-                this.renderer.renderParticles(this.particles, viewport, {
-                    shakeX: this.camera.shakeX,
-                    shakeY: this.camera.shakeY,
-                });
-            }
-
-            // Grid lines and design overlay
-            if (this.phase === PHASE_DESIGN) {
-                const cellW = this.canvas.width / viewport.width;
-                const cellH = this.canvas.height / viewport.height;
-                this.renderer.renderGridLines(viewport, cellW, cellH);
-                this.renderer.renderDesignOverlay(this.ui.getCursorInfo(), viewport);
-            }
-        } catch (e) {
-            console.error('Loop error:', e);
-        }
-
-        requestAnimationFrame((t) => this.loop(t));
+    flightKey(k) {
+        const step = d => () => this.setWarp(WARPS[Math.max(0, Math.min(WARPS.length - 1, WARPS.indexOf(this.warp) + d))]);
+        return {
+            r: () => this.resetToDesign(), ' ': () => this.resetToDesign(), escape: () => this.resetToDesign(),
+            l: () => this.relaunch(),
+            p: () => this.setWarp(this.warp === 0 ? this.warpBeforePause || 1 : 0),
+            ',': step(-1), '.': step(1),
+        }[k];
     }
 }
 
-// Start when DOM is ready
-document.addEventListener('DOMContentLoaded', () => {
+function readJSON(key) {
+    try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
+}
+function writeJSON(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private mode: nothing to keep */ }
+}
+
+try {
     window.__game = new Game();
-});
+} catch (err) {
+    console.error(err);
+    const box = document.getElementById('fatal');
+    box.querySelector('p').textContent = /webgl/i.test(err.message)
+        ? 'This game draws with WebGL2, and this browser has it turned off or does not support it. Try a current version of Chrome, Edge, Firefox or Safari, and check that hardware acceleration is on.'
+        : 'Something broke while starting up: ' + err.message;
+    box.hidden = false;
+}
